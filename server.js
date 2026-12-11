@@ -16,23 +16,22 @@ io.on('connection', (socket) => {
     socket.join(roomId);
     socket.roomId = roomId;
     socket.userName = userName;
-    socket.isMuted = false;
+    socket.isMuted = true; // По умолчанию теперь ВЫКЛЮЧЕН
 
     if (!rooms[roomId]) {
-      // Если комнаты нет, создаем её и запоминаем время старта
       rooms[roomId] = { users: {}, startTime: Date.now() };
     }
     
-    rooms[roomId].users[socket.id] = { name: userName, isMuted: false };
+    // Записываем в комнату, что человек пришел с выключенным микрофоном
+    rooms[roomId].users[socket.id] = { name: userName, isMuted: true };
 
-    // Отправляем новому участнику список всех, статусы и ВРЕМЯ СТАРТА
     socket.emit('room-users', {
       users: rooms[roomId].users,
       startTime: rooms[roomId].startTime
     });
 
-    // Сообщаем остальным о новом участнике
-    socket.to(roomId).emit('user-joined', { id: socket.id, name: userName, isMuted: false });
+    // Сообщаем остальным
+    socket.to(roomId).emit('user-joined', { id: socket.id, name: userName, isMuted: true });
   });
 
   socket.on('toggle-mute', (isMuted) => {
@@ -60,8 +59,6 @@ io.on('connection', (socket) => {
     if (roomId && rooms[roomId]) {
       delete rooms[roomId].users[socket.id];
       socket.to(roomId).emit('user-left', socket.id);
-      
-      // Удаляем комнату, только если она пуста (таймер сбросится при новой сессии)
       if (Object.keys(rooms[roomId].users).length === 0) {
         delete rooms[roomId];
       }

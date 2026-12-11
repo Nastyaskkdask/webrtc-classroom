@@ -4,10 +4,10 @@ let peers = {};
 let roomId = '';
 let myName = '';
 let timerInterval = null;
-let roomStartTime = null; // Время старта комнаты с сервера
+let roomStartTime = null; 
 
 let audioContext;
-const analysers = {}; // Анализаторы для зеленой рамки
+const analysers = {}; 
 const userInfo = {}; 
 
 const joinScreen = document.getElementById('join-screen');
@@ -60,6 +60,12 @@ async function startConference(id) {
     try {
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         
+        // ВЫКЛЮЧАЕМ МИКРОФОН СРАЗУ ПРИ ВХОДЕ
+        const audioTrack = localStream.getAudioTracks()[0];
+        if (audioTrack) {
+            audioTrack.enabled = false; 
+        }
+
         joinScreen.classList.add('hidden');
         mainApp.classList.remove('hidden');
         chatPanel.classList.remove('hidden');
@@ -72,19 +78,21 @@ async function startConference(id) {
         
         window.history.pushState({}, '', '?room=' + roomId);
 
-        // Инициализируем аудио-контекст для зеленой рамки
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
-        userInfo['my-audio'] = { name: myName, isMuted: false };
+        // Записываем себя в список как "выключенного"
+        userInfo['my-audio'] = { name: myName, isMuted: true };
         
-        // Создаем свою плитку
-        createUserCell('my-audio', myName, true, localStream, false);
-        updateMicBtn(true);
+        // Создаем свою плитку с красной иконкой
+        createUserCell('my-audio', myName, true, localStream, true);
+        
+        // Меняем кнопку на "Вкл. микрофон"
+        updateMicBtn(false); 
 
-        // Настраиваем анализатор для своей плитки (чтобы видеть, что наш микрофон работает)
-        setupAudioAnalyser('my-audio', localStream);
-
+        // Отправляем сигнал о том, что мы вошли
         socket.emit('join', { roomId: roomId, userName: myName });
+        // Сразу сообщаем всем, что мы замьючены
+        socket.emit('toggle-mute', true); 
 
     } catch (err) {
         console.error('Ошибка доступа к микрофону:', err);
@@ -92,21 +100,17 @@ async function startConference(id) {
     }
 }
 
-// Функция синхронизации времени
 function startTimer(startTime) {
     if (timerInterval) clearInterval(timerInterval);
-    
     timerInterval = setInterval(() => {
         const now = Date.now();
         const secondsElapsed = Math.floor((now - startTime) / 1000);
-        
         const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
         const secs = String(secondsElapsed % 60).padStart(2, '0');
         timerEl.textContent = mins + ':' + secs;
     }, 1000);
 }
 
-// Анализатор громкости для зеленой рамки
 function setupAudioAnalyser(id, stream) {
     if (analysers[id] || !audioContext) return;
     try {
@@ -120,7 +124,7 @@ function setupAudioAnalyser(id, stream) {
         let speakingTimeout = null;
 
         function checkVolume() {
-            if (!document.getElementById('cell-' + id)) return; // Остановка, если плитка удалена
+            if (!document.getElementById('cell-' + id)) return;
             
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;
@@ -129,7 +133,6 @@ function setupAudioAnalyser(id, stream) {
             
             const cell = document.getElementById('cell-' + id);
             if (cell) {
-                // Если звук выше порога и микрофон не выключен
                 if (average > 15 && !cell.querySelector('.mic-off')) {
                     cell.classList.add('speaking');
                     clearTimeout(speakingTimeout);
@@ -147,7 +150,7 @@ function setupAudioAnalyser(id, stream) {
 copyLinkBtn.onclick = () => {
     navigator.clipboard.writeText(window.location.href).then(() => {
         copyLinkBtn.textContent = 'Скопировано!';
-        setTimeout(() => copyLinkBtn.textContent = 'Копировать ссылку', 2000);
+        setTimeout(() => copyLinkBtn.textContent = 'Копировать', 2000);
     });
 };
 
@@ -178,8 +181,6 @@ function updateUserIcon(id, isMuted) {
         const oldIcon = nameContainer.querySelector('svg');
         if (oldIcon) oldIcon.remove();
         nameContainer.innerHTML = nameContainer.innerHTML + (isMuted ? iconMicOff : iconMicOn);
-        
-        // Если микрофон выключен, убираем зеленую обводку
         if (isMuted) cell.classList.remove('speaking');
     }
 }
@@ -205,8 +206,6 @@ function createUserCell(id, name, isMe, stream, isMuted) {
 
         const volControl = document.createElement('div');
         volControl.className = 'volume-control';
-        
-        // Если это НЕ мы, добавляем ползунок громкости. Себе громкость менять нельзя!
         if (!isMe) {
             volControl.innerHTML = '<span>🔈</span><input type="range" min="0" max="1" step="0.1" value="1">';
         }
@@ -223,14 +222,13 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         if (stream) audio.srcObject = stream;
         document.body.appendChild(audio);
 
-        // Настраиваем ползунок (если он есть)
         const slider = volControl.querySelector('input');
         if (slider) {
             slider.oninput = (e) => audio.volume = e.target.value;
         }
         
         cell.onclick = (e) => {
-            if(e.target.tagName !== 'INPUT' && !isMe) { // На себя не кликаем
+            if(e.target.tagName !== 'INPUT' && !isMe) {
                 document.querySelectorAll('.user-cell').forEach(c => c.classList.remove('active'));
                 cell.classList.add('active');
                 e.stopPropagation();
@@ -243,15 +241,11 @@ function attachStreamToCell(id, stream) {
     const audio = document.getElementById('audio-' + id);
     if (audio) {
         audio.srcObject = stream;
-        // Запускаем анализатор для этого потока
         setupAudioAnalyser(id, stream);
     }
 }
 
-// --- ЛОГИКА WEBRTC ---
-
 socket.on('room-users', (data) => {
-    // Получаем время старта и запускаем синхронизированный таймер
     roomStartTime = data.startTime;
     startTimer(roomStartTime);
 
