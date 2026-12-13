@@ -361,4 +361,171 @@ function createUserCell(id, name, isMe, stream, isMuted) {
 
         const slider = volControl.querySelector('input');
         if (slider) {
-            slider
+            slider.oninput = (e) => {
+                videoEl.volume = e.target.value;
+                if (e.target.value == 0) volControl.classList.add('muted');
+                else volControl.classList.remove('muted');
+            };
+        }
+        
+        cell.onclick = (e) => {
+            if(e.target.tagName !== 'INPUT' && !isMe && e.target.tagName !== 'BUTTON') {
+                document.querySelectorAll('.user-cell').forEach(c => c.classList.remove('active'));
+                cell.classList.add('active');
+                e.stopPropagation();
+            }
+        };
+    }
+}
+
+// Привязка потока
+function attachStreamToCell(id, stream) {
+    const cell = document.getElementById('cell-' + id);
+    if (!cell) return;
+    
+    const videoEl = cell.querySelector('video');
+    const avatar = cell.querySelector('.user-avatar');
+    const watchBtn = cell.querySelector('.watch-stream-btn');
+    
+    videoEl.srcObject = stream;
+    
+    const hasVideo = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
+    
+    if (hasVideo) {
+        // Если видео есть, показываем кнопку (если пользователь еще не нажал смотреть)
+        if (!watchingState[id]) {
+            watchBtn.classList.add('visible');
+            videoEl.classList.remove('active');
+            avatar.style.display = 'flex';
+        } else {
+            watchBtn.classList.remove('visible');
+            videoEl.classList.add('active');
+            avatar.style.display = 'none';
+        }
+    } else {
+        watchBtn.classList.remove('visible');
+        videoEl.classList.remove('active');
+        avatar.style.display = 'flex';
+        watchingState[id] = false; // Сбрасываем, если трансляция кончилась
+    }
+
+    setupAudioAnalyser(id, stream);
+}
+
+socket.on('room-users', (data) => {
+    const users = data.users;
+    for (const [id, info] of Object.entries(users)) {
+        if (id !== socket.id) {
+            userInfo[id] = { name: info.name, isMuted: info.isMuted };
+            watchingState[id] = false;
+            createUserCell(id, info.name, false, null, info.isMuted);
+            createOfferForUser(id, info.name, info.isMuted);
+        }
+    }
+});
+
+socket.on('user-joined', (data) => {
+    userInfo[data.id] = { name: data.name, isMuted: data.isMuted };
+    watchingState[data.id] = false;
+    createUserCell(data.id, data.name, false, null, data.isMuted);
+});
+
+socket.on('user-muted', ({ id, isMuted }) => {
+    if(userInfo[id]) userInfo[id].isMuted = isMuted;
+    updateUserIcon(id, isMuted);
+});
+
+socket.on('signal', async (data) => {
+    const { sender, signal, senderName } = data;
+    let pc = peers[sender];
+
+    if (!pc) {
+        pc = createPeerConnection(sender, senderName || 'Участник', false);
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+        if (screenStream) {
+            pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+        }
+    }
+
+    if (signal.type === 'offer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socket.emit('signal', { target: sender, signal: { type: 'answer', sdp: pc.localDescription } });
+    } else if (signal.type === 'answer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+    } else if (signal.candidate) {
+        await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+    }
+});
+
+async function createOfferForUser(userId, userName, isMuted) {
+    const pc = createPeerConnection(userId, userName, isMuted);
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    if (screenStream) {
+        pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+    }
+    
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
+}
+
+function createPeerConnection(userId, userName, isMuted) {
+    const configuration = { 
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+            { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+        ] 
+    };
+    
+    const pc = new RTCPeerConnection(configuration);
+
+    pc.onicecandidate = (event) => {
+        if (event.candidate) socket.emit('signal', { target: userId, signal: { candidate: event.candidate } });
+    };
+
+    pc.ontrack = (event) => {
+        const stream = event.streams[0];
+        attachStreamToCell(userId, stream);
+        if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
+    };
+
+    peers[userId] = pc;
+    return pc;
+}
+
+socket.on('user-left', (userId) => {
+    const cell = document.getElementById('cell-' + userId);
+    if (cell) cell.remove();
+    if (peers[userId]) {
+        peers[userId].close();
+        delete peers[userId];
+    }
+    delete userInfo[userId];
+    delete watchingState[userId];
+});
+
+function sendMessage() {
+    const text = chatInput.value.trim();
+    if (text) {
+        socket.emit('chat-message', { roomId: roomId, message: text, senderName: myName });
+        chatInput.value = '';
+        chatInput.focus();
+    }
+}
+
+sendBtn.onclick = sendMessage;
+
+socket.on('chat-message', (data) => {
+    const div = document.createElement('div');
+    div.className = 'message ' + (data.sender === socket.id ? 'my-msg' : 'other-msg');
+    if (data.sender !== socket.id) {
+        div.innerHTML = '<span class="msg-name">' + data.senderName + '</span>' + data.message;
+    } else {
+        div.textContent = data.message;
+    }
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+});
