@@ -30,7 +30,7 @@ app.get('/ice-config', (req, res) => {
   });
 });
 
-// roomId -> Map(socket.id -> { name, isMuted, isSharing })
+// roomId -> Map(socket.id -> { name, isMuted, isSharing, isRecording })
 const rooms = new Map();
 
 io.on('connection', (socket) => {
@@ -45,6 +45,7 @@ io.on('connection', (socket) => {
       name: String(data.userName || 'Участник').slice(0, 40),
       isMuted: data.isMuted !== false,
       isSharing: Boolean(data.isSharing),
+      isRecording: Boolean(data.isRecording),
     };
 
     if (!rooms.has(roomId)) rooms.set(roomId, new Map());
@@ -59,7 +60,7 @@ io.on('connection', (socket) => {
     socket.to(roomId).emit('user-joined', { id: socket.id, ...user });
   });
 
-  // Общая обработка изменений состояния: микрофон и демонстрация экрана
+  // Общая обработка изменений состояния: микрофон, демонстрация, запись
   const updateState = (key, value) => {
     const user = me();
     if (!user) return;
@@ -68,6 +69,7 @@ io.on('connection', (socket) => {
   };
   socket.on('toggle-mute', (isMuted) => updateState('isMuted', isMuted));
   socket.on('screen-state', (isSharing) => updateState('isSharing', isSharing));
+  socket.on('recording-state', (isRecording) => updateState('isRecording', isRecording));
 
   socket.on('signal', (data) => {
     // Пересылаем сигналы только внутри своей комнаты

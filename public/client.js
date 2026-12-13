@@ -32,7 +32,9 @@ let starting = false;        // защита от двойного клика п
 let micBeforeShare = false;  // был ли включён микрофон до демонстрации
 let audioContext;
 let iceConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-let mediaRecorder;
+let recording = null;        // идущая запись конференции
+let unread = 0;
+let toastTimer;
 
 const users = new Map();     // id -> { name, isMuted, isSharing, watching, cell, ... }
 const peers = new Map();     // id -> { pc, isOfferer, queue, candidates }
@@ -110,7 +112,8 @@ function sendJoin() {
         roomId,
         userName: myName,
         isMuted: users.get(MY_ID).isMuted,
-        isSharing: Boolean(screenStream)
+        isSharing: Boolean(screenStream),
+        isRecording: Boolean(recording)
     });
 }
 
@@ -205,11 +208,15 @@ socket.on('room-users', (list) => {
 socket.on('user-joined', ({ id, ...info }) => addUser(id, info));
 socket.on('user-left', removeUser);
 
-socket.on('user-state', ({ id, isMuted, isSharing }) => {
+socket.on('user-state', ({ id, isMuted, isSharing, isRecording }) => {
     const user = users.get(id);
     if (!user) return;
     if (isMuted !== undefined) setMuted(id, isMuted);
     if (isSharing !== undefined) setSharing(id, isSharing);
+    if (isRecording !== undefined) {
+        user.isRecording = isRecording;
+        user.cell.classList.toggle('recording', isRecording);
+    }
 });
 
 // --- ПЛИТКИ УЧАСТНИКОВ ---
@@ -244,6 +251,12 @@ function addUser(id, info) {
     fullscreenBtn.innerHTML = icons.fullscreen;
     fullscreenBtn.title = 'На весь экран';
 
+    const closeBtn = el('button', 'close-stream-btn', container);
+    closeBtn.textContent = '✕ Закрыть трансляцию';
+
+    el('div', 'rec-mark', container).textContent = '● ЗАПИСЬ';
+    cell.classList.toggle('recording', Boolean(info.isRecording));
+
     const infoBar = el('div', 'user-info-bar', cell);
     const nameEl = el('div', 'user-name', infoBar);
     el('span', '', nameEl).textContent = isMe ? info.name + ' (Вы)' : info.name;
@@ -254,7 +267,19 @@ function addUser(id, info) {
 
     watchBtn.onclick = (e) => {
         e.stopPropagation();
+        // Главной может быть только одна трансляция
+        users.forEach((other, otherId) => {
+            if (otherId === id || !other.watching) return;
+            other.watching = false;
+            renderVideo(otherId);
+        });
         user.watching = true;
+        renderVideo(id);
+        grid.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    closeBtn.onclick = (e) => {
+        e.stopPropagation();
+        user.watching = false;
         renderVideo(id);
     };
     fullscreenBtn.onclick = (e) => {
@@ -293,6 +318,7 @@ function removeUser(id) {
         user.source?.disconnect();
         user.cell.remove();
         users.delete(id);
+        updateLayout();
     }
     peers.get(id)?.pc.close();
     peers.delete(id);
@@ -336,14 +362,42 @@ function renderVideo(id) {
 
     video.classList.toggle('active', show);
     cell.classList.toggle('streaming', show);
+    cell.classList.toggle('sharing', user.isSharing);
     watchBtn.classList.toggle('visible', user.isSharing && !user.watching);
     avatar.style.display = user.isSharing ? 'none' : 'flex';
+    updateLayout();
 }
+
+// --- РАСКЛАДКА ---
+// Смотрим трансляцию: она сверху, остальные под ней по 3 в ряд.
+// Не смотрим: плитки распределяются по всему экрану.
+const phoneScreen = window.matchMedia('(max-width: 768px)');
+
+function columnsFor(count) {
+    if (phoneScreen.matches) return count <= 3 ? 1 : 2;
+    if (count <= 3) return count || 1;
+    if (count === 4) return 2;
+    if (count === 7 || count === 8 || count >= 10) return 4;
+    return 3;
+}
+
+function updateLayout() {
+    const hasStage = Boolean(grid.querySelector('.user-cell.streaming'));
+    grid.classList.toggle('has-stage', hasStage);
+    grid.style.setProperty('--cols', columnsFor(users.size));
+}
+
+phoneScreen.addEventListener('change', updateLayout);
 
 function setSharing(id, isSharing) {
     const user = users.get(id);
     user.isSharing = isSharing;
-    if (!isSharing && id !== MY_ID) user.watching = false;
+    if (id === MY_ID) {
+        // Свой экран делаем главным, только если сейчас не смотрим чужой
+        user.watching = ![...users.values()].some((u) => u !== user && u.isSharing && u.watching);
+    } else if (!isSharing) {
+        user.watching = false;
+    }
     renderVideo(id);
 }
 
@@ -412,18 +466,30 @@ function setupAudioAnalyser(id, track) {
         user.analyser = audioContext.createAnalyser();
         user.analyser.fftSize = 256;
         user.source.connect(user.analyser);
+        if (recording) user.source.connect(recording.audio); // вошёл во время записи
     } catch (e) { console.error('Ошибка анализатора:', e); }
 }
 
 const volumeData = new Uint8Array(128);
-setInterval(() => {
+function detectSpeaking() {
     users.forEach((user) => {
         if (!user.analyser) return;
         user.analyser.getByteFrequencyData(volumeData);
         const average = volumeData.reduce((sum, v) => sum + v, 0) / volumeData.length;
-        user.cell.classList.toggle('speaking', !user.isMuted && average > 15);
+        if (!user.isMuted && average > 15) user.spokeAt = Date.now();
+        // Небольшая задержка, чтобы рамка не мигала между словами
+        user.speaking = !user.isMuted && Date.now() - (user.spokeAt || 0) < 400;
+        user.cell.classList.toggle('speaking', user.speaking);
     });
-}, 150);
+}
+
+// Таймер в Web Worker: в свёрнутой вкладке обычные таймеры замедляются,
+// и запись замирала бы, пока вы показываете другое окно
+const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 66)'])));
+ticker.onmessage = () => {
+    detectSpeaking();
+    if (recording) drawRecording();
+};
 
 // --- МИКРОФОН ---
 function updateMicBtn(isOn) {
@@ -492,35 +558,157 @@ screenBtn.onclick = async () => {
     }
 };
 
-// --- ЗАПИСЬ (свой микрофон и свой экран) ---
-recordBtn.onclick = () => {
-    if (mediaRecorder?.state === 'recording') return mediaRecorder.stop();
-
-    const stream = new MediaStream(localStream.getAudioTracks());
-    screenStream?.getVideoTracks().forEach((track) => stream.addTrack(track));
+// --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
+// Кадр рисуется на canvas: демонстрации крупно, под ними участники с именами,
+// говорящий выделен зелёным. Звук всех участников сводится в одну дорожку.
+function startRecording() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    if (!window.MediaRecorder || !canvas.captureStream) return alert('Браузер не поддерживает запись.');
 
     try {
-        const mimeType = ['video/webm', 'video/mp4'].find((type) => MediaRecorder.isTypeSupported(type));
+        audioContext.resume();
+        const audio = audioContext.createMediaStreamDestination();
+        recording = { canvas, ctx: canvas.getContext('2d'), audio, videos: new Map(), chunks: [], startedAt: Date.now() };
+        users.forEach((user) => user.source?.connect(audio));
+        drawRecording();
+
+        const stream = new MediaStream([
+            ...canvas.captureStream(15).getVideoTracks(),
+            ...audio.stream.getAudioTracks()
+        ]);
+        const mimeType = [
+            'video/mp4;codecs=avc1.42E01F,mp4a.40.2',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+            'video/mp4'
+        ].find((type) => MediaRecorder.isTypeSupported(type));
         const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-        const chunks = [];
-        recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
-        recorder.onstop = () => {
-            recordBtn.className = 'btn-icon btn-secondary';
-            const blob = new Blob(chunks, { type: recorder.mimeType });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `record_${roomId}.${recorder.mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-        };
+        const current = recording;
+        current.recorder = recorder;
+        recorder.ondataavailable = (e) => { if (e.data.size > 0) current.chunks.push(e.data); };
+        recorder.onstop = () => saveRecording(current);
         recorder.start(1000);
-        mediaRecorder = recorder;
-        recordBtn.className = 'btn-icon btn-danger';
+        setRecordingState(true);
     } catch (e) {
         console.error(e);
-        alert('Браузер не поддерживает запись.');
+        recording = null;
+        alert('Не удалось начать запись.');
     }
-};
+}
+
+function stopRecording() {
+    if (!recording) return;
+    const { recorder, audio } = recording;
+    users.forEach((user) => { try { user.source?.disconnect(audio); } catch (e) { /* не был подключён */ } });
+    recording = null;
+    recorder.stop();
+    setRecordingState(false);
+}
+
+function saveRecording({ recorder, chunks, startedAt }) {
+    const type = recorder.mimeType || chunks[0]?.type || 'video/webm';
+    const date = new Date(startedAt - new Date().getTimezoneOffset() * 60000)
+        .toISOString().slice(0, 16).replace(':', '-').replace('T', '_');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(chunks, { type }));
+    a.download = `record_${roomId}_${date}.${type.includes('mp4') ? 'mp4' : 'webm'}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+// Все участники видят, что идёт запись
+function setRecordingState(isRecording) {
+    recordBtn.className = isRecording ? 'btn-icon btn-danger' : 'btn-icon btn-secondary';
+    users.get(MY_ID).isRecording = isRecording;
+    users.get(MY_ID).cell.classList.toggle('recording', isRecording);
+    socket.emit('recording-state', isRecording);
+}
+
+// Скрытое видео для записи: демонстрация пишется, даже если вы её не открыли
+function recordingVideo(id) {
+    const stream = id === MY_ID ? screenStream : users.get(id).videoStream;
+    if (!stream) return null;
+    let video = recording.videos.get(id);
+    if (!video || video.srcObject !== stream) {
+        video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        video.play().catch(console.error);
+        recording.videos.set(id, video);
+    }
+    return video;
+}
+
+function drawRecording() {
+    const { ctx, canvas, startedAt } = recording;
+    const W = canvas.width, H = canvas.height;
+    ctx.fillStyle = '#1a1a1c';
+    ctx.fillRect(0, 0, W, H);
+
+    const list = [...users.entries()];
+    const sharers = list.filter(([, user]) => user.isSharing);
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
+    const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    const speakers = list.filter(([, u]) => u.speaking).map(([, u]) => u.name).join(', ');
+    drawText(`${time}   Говорит: ${speakers || '—'}`, 16, 26, W - 32, '#30d158');
+
+    let top = 44;
+    if (sharers.length) {
+        const areaHeight = 500;
+        const width = W / sharers.length;
+        sharers.forEach(([id, user], i) => {
+            const video = recordingVideo(id);
+            const x = i * width;
+            if (video?.videoWidth) {
+                const scale = Math.min((width - 8) / video.videoWidth, areaHeight / video.videoHeight);
+                const w = video.videoWidth * scale, h = video.videoHeight * scale;
+                ctx.drawImage(video, x + (width - w) / 2, top + (areaHeight - h) / 2, w, h);
+            }
+            drawText(`Демонстрирует экран: ${user.name}`, x + 16, top + 26, width - 32);
+        });
+        top += areaHeight + 8;
+    }
+
+    // Участники: сетка в оставшемся месте
+    const cols = sharers.length ? Math.min(8, Math.max(4, Math.ceil(list.length / 2))) : Math.ceil(Math.sqrt(list.length));
+    const rows = Math.ceil(list.length / cols);
+    const w = W / cols, h = (H - top) / rows;
+    list.forEach(([, user], i) => {
+        const x = (i % cols) * w + 4, y = top + Math.floor(i / cols) * h + 4;
+        ctx.fillStyle = user.speaking ? '#1f4a2b' : '#2c2c2e';
+        ctx.fillRect(x, y, w - 8, h - 8);
+        if (user.speaking) {
+            ctx.strokeStyle = '#30d158';
+            ctx.lineWidth = 5;
+            ctx.strokeRect(x, y, w - 8, h - 8);
+        }
+        drawText(user.name, x + 10, y + h / 2 - 8, w - 28);
+        const status = user.speaking ? 'говорит' : user.isMuted ? 'микрофон выкл.' : 'микрофон вкл.';
+        drawText(user.isSharing ? `${status}, экран` : status, x + 10, y + h / 2 + 18, w - 28, '#aeaeb2', 14);
+    });
+}
+
+function drawText(text, x, y, maxWidth, color = '#ffffff', size = 18) {
+    const { ctx } = recording;
+    ctx.font = `600 ${size}px sans-serif`;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    ctx.strokeText(text, x, y, maxWidth);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y, maxWidth);
+}
+
+recordBtn.onclick = () => recording ? stopRecording() : startRecording();
+
+// Чтобы не потерять запись, закрыв вкладку
+window.addEventListener('beforeunload', (e) => {
+    if (recording) e.preventDefault();
+});
 
 // --- ПРОЧЕЕ ---
 copyLinkBtn.onclick = () => {
@@ -530,8 +718,17 @@ copyLinkBtn.onclick = () => {
     });
 };
 
-leaveBtn.onclick = () => location.href = window.location.pathname;
-chatBtn.onclick = () => chatPanel.classList.toggle('open');
+leaveBtn.onclick = () => {
+    const wasRecording = Boolean(recording);
+    stopRecording();
+    // Даём браузеру начать скачивание, прежде чем уйти со страницы
+    setTimeout(() => location.href = window.location.pathname, wasRecording ? 1500 : 0);
+};
+
+chatBtn.onclick = () => {
+    chatPanel.classList.toggle('open');
+    if (chatPanel.classList.contains('open')) clearUnread();
+};
 closeChatBtn.onclick = () => chatPanel.classList.remove('open');
 
 // --- ЧАТ ---
@@ -558,4 +755,36 @@ socket.on('chat-message', ({ sender, senderName, message }) => {
     if (!mine) el('span', 'msg-name', div).textContent = senderName;
     div.appendChild(document.createTextNode(message));
     chatBox.scrollTop = chatBox.scrollHeight;
+    if (!mine && (!chatPanel.classList.contains('open') || document.hidden)) notifyMessage(senderName, message);
+});
+
+// Уведомление: счётчик на кнопке чата, всплывающая строка и заголовок вкладки
+const pageTitle = document.title;
+const chatToast = $('chat-toast');
+
+function notifyMessage(name, message) {
+    unread++;
+    let badge = chatBtn.querySelector('.chat-badge');
+    if (!badge) badge = el('span', 'chat-badge', chatBtn);
+    badge.textContent = unread > 99 ? '99+' : unread;
+    document.title = `(${unread}) ${pageTitle}`;
+    chatToast.textContent = `${name}: ${message}`;
+    chatToast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => chatToast.classList.add('hidden'), 5000);
+}
+
+function clearUnread() {
+    unread = 0;
+    chatBtn.querySelector('.chat-badge')?.remove();
+    chatToast.classList.add('hidden');
+    document.title = pageTitle;
+}
+
+chatToast.onclick = () => {
+    chatPanel.classList.add('open');
+    clearUnread();
+};
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && chatPanel.classList.contains('open')) clearUnread();
 });
