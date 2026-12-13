@@ -10,11 +10,8 @@
             --accent: #5865F2; --accent-hover: #4752C4; --red: #ed4245; --green: #3ba55c;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        
-        /* Используем 100dvh (динамическая высота) вместо 100vh */
         body { display: flex; height: 100dvh; background: var(--bg); color: var(--text); overflow: hidden; position: relative; }
 
-        /* Главная область */
         #main { flex: 1; display: flex; flex-direction: column; transition: flex 0.3s ease; position: relative; min-width: 0; height: 100%; }
         
         header { padding: 15px 20px; background: #2f3136; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #202225; flex-wrap: wrap; gap: 10px; flex-shrink: 0; }
@@ -24,14 +21,13 @@
         .copy-btn { background: var(--accent); border: none; color: white; padding: 5px 10px; border-radius: 4px; cursor: pointer; transition: 0.2s; }
         .copy-btn:hover { background: var(--accent-hover); }
 
-        /* Сетка участников с прокруткой */
         #grid { 
             flex: 1; padding: 20px; display: grid; 
             grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); 
             gap: 15px; align-content: flex-start; 
-            overflow-y: auto; /* Включает прокрутку, если участников много */
-            -webkit-overflow-scrolling: touch; /* Плавный скролл на iOS */
-            padding-bottom: 100px; /* Отступ снизу, чтобы кнопки не перекрывали последнюю плашку */
+            overflow-y: auto; 
+            -webkit-overflow-scrolling: touch; 
+            padding-bottom: 100px; 
         }
         
         .user-cell { 
@@ -42,13 +38,9 @@
         }
         .user-cell:hover { background: #40444b; }
         .user-cell.active { border-color: var(--accent); }
-        
-        /* Подсветка говорящего */
         .user-cell.speaking { border-color: var(--green); box-shadow: 0 0 15px rgba(59, 165, 92, 0.4); }
         
         .user-avatar { width: 60px; height: 60px; background: var(--accent); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: bold; margin-bottom: 10px; color: white; }
-        
-        /* Имя и иконка микрофона */
         .user-name { font-size: 0.9rem; font-weight: 500; display: flex; align-items: center; gap: 5px; justify-content: center; }
         .mic-icon { width: 16px; height: 16px; fill: currentColor; }
         .mic-on { color: #b9bbbe; }
@@ -58,7 +50,7 @@
         .user-cell.active .volume-control { display: flex; }
         .volume-control input { width: 100%; cursor: pointer; }
         
-        /* Панель управления снизу (абсолютно позиционирована, чтобы не улетать за экран) */
+        /* Панель управления */
         #controls { 
             position: absolute; 
             bottom: 0; 
@@ -70,8 +62,9 @@
             justify-content: center; 
             gap: 15px; 
             border-top: 1px solid #202225; 
-            padding-bottom: calc(15px + env(safe-area-inset-bottom)); /* Учитываем вырез на iPhone */
+            padding-bottom: calc(15px + env(safe-area-inset-bottom)); 
             z-index: 10;
+            flex-wrap: wrap;
         }
         .btn { 
             padding: 10px 20px; border: none; border-radius: 5px; font-size: 1rem; font-weight: 600; 
@@ -109,52 +102,27 @@
         .join-actions .btn { flex: 1; padding: 14px 10px; }
         .hidden { display: none !important; }
 
-        /* --- МОБИЛЬНАЯ АДАПТАЦИЯ --- */
+        /* Мобильная адаптация */
         @media (max-width: 768px) {
-            #chat-panel { width: 100%; } /* Чат на весь экран на телефоне */
+            #chat-panel { width: 100%; } 
             #chat-panel.closed { margin-right: -100%; }
-            
-            #grid { 
-                grid-template-columns: 1fr; /* Одна колонка на телефоне */
-                padding: 10px;
-                padding-bottom: 120px; /* Чуть больше отступа для мобилок */
-            }
-            .user-cell { 
-                flex-direction: row; /* Аватарка и имя в ряд */
-                justify-content: flex-start; 
-                padding: 10px 15px; 
-                min-height: auto;
-                gap: 15px;
-            }
+            #grid { grid-template-columns: 1fr; padding: 10px; padding-bottom: 150px; }
+            .user-cell { flex-direction: row; justify-content: flex-start; padding: 10px 15px; min-height: auto; gap: 15px; }
             .user-avatar { margin-bottom: 0; width: 40px; height: 40px; font-size: 18px; }
             .user-name { font-size: 1rem; }
-            
-            .volume-control { 
-                position: absolute; right: 15px; width: 30%; 
-                margin-top: 0; 
-            }
-            
+            .volume-control { position: absolute; right: 15px; width: 30%; margin-top: 0; }
             header { padding: 10px; }
             .room-info { font-size: 0.9rem; }
             .timer { font-size: 1rem; }
             .copy-btn { padding: 4px 8px; font-size: 0.8rem; }
-            
-            #controls { 
-                gap: 10px; 
-                padding: 10px; 
-                padding-bottom: calc(10px + env(safe-area-inset-bottom)); 
-                /* На мобилках кнопки чуть меньше, чтобы влезли в один ряд */
-                flex-wrap: nowrap; 
-            }
-            .btn { padding: 12px 5px; font-size: 0.85rem; flex: 1; }
-            
-            .join-actions { flex-direction: column; } /* Кнопки входа друг под другом */
+            #controls { gap: 8px; padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+            .btn { padding: 10px 5px; font-size: 0.8rem; flex: 1 1 30%; } /* Кнопки в 2-3 ряда */
+            .join-actions { flex-direction: column; }
         }
     </style>
 </head>
 <body>
 
-    <!-- Экран входа -->
     <div id="join-screen">
         <div class="join-box">
             <h2>Вход в конференцию</h2>
@@ -168,7 +136,6 @@
         </div>
     </div>
 
-    <!-- Основная часть -->
     <div id="main" class="hidden">
         <header>
             <div class="room-info">
@@ -182,13 +149,14 @@
         <div id="grid"></div>
 
         <div id="controls">
-            <button class="btn btn-danger" id="micBtn" disabled>Выкл. микрофон</button>
+            <button class="btn btn-danger" id="micBtn" disabled>Вкл. микрофон</button>
+            <button class="btn btn-secondary" id="screenBtn" disabled>Экран</button>
+            <button class="btn btn-secondary" id="recordBtn" disabled>Запись</button>
             <button class="btn btn-secondary" id="chatBtn" disabled>Чат</button>
             <button class="btn btn-danger" id="leaveBtn" style="background: #4f545c;">Выйти</button>
         </div>
     </div>
 
-    <!-- Панель чата -->
     <div id="chat-panel" class="closed hidden">
         <div class="chat-header">
             <span>Текстовый чат</span>

@@ -1,5 +1,6 @@
 const socket = io();
 let localStream;
+let screenStream; // Поток экрана
 let peers = {};
 let roomId = '';
 let myName = '';
@@ -9,6 +10,10 @@ let roomStartTime = null;
 let audioContext;
 const analysers = {}; 
 const userInfo = {}; 
+
+// Переменные для записи
+let mediaRecorder;
+let recordedChunks = [];
 
 const joinScreen = document.getElementById('join-screen');
 const mainApp = document.getElementById('main');
@@ -21,6 +26,8 @@ const roomCodeDisplay = document.getElementById('roomCodeDisplay');
 const copyLinkBtn = document.getElementById('copyLinkBtn');
 const grid = document.getElementById('grid');
 const micBtn = document.getElementById('micBtn');
+const screenBtn = document.getElementById('screenBtn');
+const recordBtn = document.getElementById('recordBtn');
 const chatBtn = document.getElementById('chatBtn');
 const timerEl = document.getElementById('timer');
 const leaveBtn = document.getElementById('leaveBtn');
@@ -60,11 +67,8 @@ async function startConference(id) {
     try {
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         
-        // ВЫКЛЮЧАЕМ МИКРОФОН СРАЗУ ПРИ ВХОДЕ
         const audioTrack = localStream.getAudioTracks()[0];
-        if (audioTrack) {
-            audioTrack.enabled = false; 
-        }
+        if (audioTrack) audioTrack.enabled = false; 
 
         joinScreen.classList.add('hidden');
         mainApp.classList.remove('hidden');
@@ -72,6 +76,8 @@ async function startConference(id) {
         
         roomCodeDisplay.textContent = roomId;
         micBtn.disabled = false;
+        screenBtn.disabled = false;
+        recordBtn.disabled = false;
         chatBtn.disabled = false;
         chatInput.disabled = false;
         sendBtn.disabled = false;
@@ -80,18 +86,11 @@ async function startConference(id) {
 
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
-        // Записываем себя в список как "выключенного"
         userInfo['my-audio'] = { name: myName, isMuted: true };
-        
-        // Создаем свою плитку с красной иконкой
         createUserCell('my-audio', myName, true, localStream, true);
-        
-        // Меняем кнопку на "Вкл. микрофон"
         updateMicBtn(false); 
 
-        // Отправляем сигнал о том, что мы вошли
         socket.emit('join', { roomId: roomId, userName: myName });
-        // Сразу сообщаем всем, что мы замьючены
         socket.emit('toggle-mute', true); 
 
     } catch (err) {
@@ -120,31 +119,24 @@ function setupAudioAnalyser(id, stream) {
         source.connect(analyser);
         analysers[id] = analyser;
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        
         let speakingTimeout = null;
 
         function checkVolume() {
             if (!document.getElementById('cell-' + id)) return;
-            
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;
             for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
             let average = sum / dataArray.length;
-            
             const cell = document.getElementById('cell-' + id);
-            if (cell) {
-                if (average > 15 && !cell.querySelector('.mic-off')) {
-                    cell.classList.add('speaking');
-                    clearTimeout(speakingTimeout);
-                    speakingTimeout = setTimeout(() => cell.classList.remove('speaking'), 300);
-                }
+            if (cell && average > 15 && !cell.querySelector('.mic-off')) {
+                cell.classList.add('speaking');
+                clearTimeout(speakingTimeout);
+                speakingTimeout = setTimeout(() => cell.classList.remove('speaking'), 300);
             }
             requestAnimationFrame(checkVolume);
         }
         checkVolume();
-    } catch (e) {
-        console.error('Ошибка анализатора:', e);
-    }
+    } catch (e) { console.error('Ошибка анализатора:', e); }
 }
 
 copyLinkBtn.onclick = () => {
@@ -168,10 +160,131 @@ micBtn.onclick = () => {
     const track = localStream.getAudioTracks()[0];
     track.enabled = !track.enabled;
     updateMicBtn(track.enabled);
-    
     socket.emit('toggle-mute', !track.enabled);
     userInfo['my-audio'].isMuted = !track.enabled;
     updateUserIcon('my-audio', !track.enabled);
+};
+
+// --- ДЕМОНСТРАЦИЯ ЭКРАНА ---
+screenBtn.onclick = async () => {
+    if (screenStream) {
+        // Остановка демонстрации
+        screenStream.getTracks().forEach(track => track.stop());
+        screenStream = null;
+        screenBtn.textContent = 'Экран';
+        screenBtn.className = 'btn btn-secondary';
+        
+        // Возвращаем микрофон
+        const audioTrack = localStream.getAudioTracks()[0];
+        if (audioTrack) {
+            audioTrack.enabled = true;
+            updateMicBtn(true);
+            socket.emit('toggle-mute', false);
+            userInfo['my-audio'].isMuted = false;
+            updateUserIcon('my-audio', false);
+        }
+
+        // Обновляем соединение (возвращаем только аудио)
+        for (const userId in peers) {
+            const senders = peers[userId].getSenders();
+            const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+            if (videoSender) {
+                await peers[userId].removeTrack(videoSender);
+            }
+            // Пересоздаем Offer для обновления
+            createOfferForUser(userId, userInfo[userId].name, userInfo[userId].isMuted);
+        }
+        return;
+    }
+
+    try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        screenBtn.textContent = 'Стоп экран';
+        screenBtn.className = 'btn btn-danger';
+
+        // Выключаем микрофон, чтобы был слышен только звук экрана (если он есть)
+        // (Но мы захватываем только видео, так что микрофон просто глушим)
+        const audioTrack = localStream.getAudioTracks()[0];
+        if (audioTrack) {
+            audioTrack.enabled = false;
+            updateMicBtn(false);
+            socket.emit('toggle-mute', true);
+            userInfo['my-audio'].isMuted = true;
+            updateUserIcon('my-audio', true);
+        }
+
+        // Если пользователь нажал "Остановить трансляцию" в браузере
+        screenStream.getVideoTracks()[0].onended = () => {
+            screenBtn.onclick(); // Вызываем остановку
+        };
+
+        // Обновляем соединение для всех пиров (добавляем видеотрек)
+        for (const userId in peers) {
+            const pc = peers[userId];
+            const videoTrack = screenStream.getVideoTracks()[0];
+            pc.addTrack(videoTrack, screenStream);
+            
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
+        }
+    } catch (err) {
+        console.error('Ошибка захвата экрана:', err);
+        alert('Не удалось начать демонстрацию экрана.');
+    }
+};
+
+// --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
+recordBtn.onclick = () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+        // Останавливаем запись
+        mediaRecorder.stop();
+        recordBtn.textContent = 'Запись';
+        recordBtn.className = 'btn btn-secondary';
+        return;
+    }
+
+    // Для записи берем свой микрофон (даже если он выключен, MediaRecorder запишет тишину)
+    // Для записи звука собеседников нужно смешивать потоки через Web Audio API. 
+    // Для простоты запишем только свой микрофон и экран (если он есть).
+    const streamToRecord = new MediaStream();
+    
+    // Добавляем свой микрофон
+    localStream.getAudioTracks().forEach(track => streamToRecord.addTrack(track));
+    
+    // Добавляем экран, если он транслируется
+    if (screenStream) {
+        screenStream.getVideoTracks().forEach(track => streamToRecord.addTrack(track));
+    }
+
+    try {
+        mediaRecorder = new MediaRecorder(streamToRecord, { mimeType: 'video/webm' }); // Или audio/webm для чисто звука
+        recordedChunks = [];
+
+        mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) recordedChunks.push(event.data);
+        };
+
+        mediaRecorder.onstop = () => {
+            const blob = new Blob(recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            a.download = `conference_record_${roomId}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+        };
+
+        mediaRecorder.start();
+        recordBtn.textContent = 'Стоп запись';
+        recordBtn.className = 'btn btn-danger';
+    } catch (e) {
+        console.error('Ошибка записи:', e);
+        alert('Ваш браузер не поддерживает запись.');
+    }
 };
 
 function updateUserIcon(id, isMuted) {
@@ -300,7 +413,14 @@ async function createOfferForUser(userId, userName, isMuted) {
 }
 
 function createPeerConnection(userId, userName, isMuted) {
-    const configuration = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+    const configuration = { 
+        iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+            { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+        ] 
+    };
+    
     const pc = new RTCPeerConnection(configuration);
 
     pc.onicecandidate = (event) => {
@@ -332,13 +452,26 @@ socket.on('user-left', (userId) => {
     delete userInfo[userId];
 });
 
+// --- ЧАТ (С обработкой Enter) ---
 sendBtn.onclick = () => {
+    sendMessage();
+};
+
+chatInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+        event.preventDefault(); // Предотвращаем перенос строки
+        sendMessage();
+    }
+});
+
+function sendMessage() {
     const text = chatInput.value.trim();
     if (text) {
         socket.emit('chat-message', { roomId: roomId, message: text, senderName: myName });
         chatInput.value = '';
+        chatInput.focus(); // Возвращаем фокус в поле ввода
     }
-};
+}
 
 socket.on('chat-message', (data) => {
     const div = document.createElement('div');
