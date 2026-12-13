@@ -291,6 +291,7 @@ leaveBtn.onclick = () => location.href = window.location.pathname;
 chatBtn.onclick = () => chatPanel.classList.toggle('open');
 closeChatBtn.onclick = () => chatPanel.classList.remove('open');
 
+// Создание плитки
 function createUserCell(id, name, isMe, stream, isMuted) {
     let cell = document.getElementById('cell-' + id);
     if (!cell) {
@@ -316,11 +317,16 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         const infoBar = document.createElement('div');
         infoBar.className = 'user-info-bar';
         
+        // Обертка для имени, чтобы она сдвигалась
+        const nameWrapper = document.createElement('div');
+        nameWrapper.className = 'user-name-wrapper';
+        
         const nameEl = document.createElement('div');
         nameEl.className = 'user-name';
         const iconSvg = isMuted ? icons.micOff : icons.micOn;
         const colorClass = isMuted ? 'icon-mic-off' : 'icon-mic-on';
         nameEl.innerHTML = (isMe ? name + ' (Вы)' : name) + `<span class="${colorClass}">${iconSvg}</span>`;
+        nameWrapper.appendChild(nameEl);
 
         const volControl = document.createElement('div');
         volControl.className = 'volume-control' + (isMuted ? ' muted' : '');
@@ -328,7 +334,7 @@ function createUserCell(id, name, isMe, stream, isMuted) {
             volControl.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
         }
         
-        infoBar.appendChild(nameEl);
+        infoBar.appendChild(nameWrapper);
         infoBar.appendChild(volControl);
         cell.appendChild(videoContainer);
         cell.appendChild(infoBar);
@@ -353,6 +359,7 @@ function createUserCell(id, name, isMe, stream, isMuted) {
     }
 }
 
+// Вспомогательная функция для привязки потока
 function attachStreamToCell(id, stream) {
     const cell = document.getElementById('cell-' + id);
     if (!cell) return;
@@ -362,7 +369,9 @@ function attachStreamToCell(id, stream) {
     
     videoEl.srcObject = stream;
     
-    if (stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live') {
+    // Проверяем наличие видеотрека
+    const hasVideo = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
+    if (hasVideo) {
         videoEl.classList.add('active');
         avatar.style.display = 'none';
     } else {
@@ -387,14 +396,10 @@ socket.on('room-users', (data) => {
 socket.on('user-joined', (data) => {
     userInfo[data.id] = { name: data.name, isMuted: data.isMuted };
     createUserCell(data.id, data.name, false, null, data.isMuted);
-    // Если мы транслируем экран, новому участнику нужно сразу отправить видеотрек
+    
+    // Если у нас включен экран, нам нужно отправить его новому пользователю
     if (screenStream) {
-        const pc = createPeerConnection(data.id, data.name, data.isMuted);
-        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-        pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
-        // Ждем, пока он пришлет offer, но мы должны сами инициировать, если он нас видит.
-        // Однако user-joined сам по себе не создает соединение. Соединение создает новый участник.
-        // Поэтому в createPeerConnection мы должны проверять наличие screenStream.
+        // Он пришлет нам Offer, мы в обработчике signal создадим PeerConnection и добавим трек.
     }
 });
 
@@ -410,7 +415,8 @@ socket.on('signal', async (data) => {
     if (!pc) {
         pc = createPeerConnection(sender, senderName || 'Участник', false);
         localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-        // ВАЖНО: если у нас уже включена демонстрация, добавляем трек
+        
+        // Если у нас уже включена демонстрация, добавляем её в соединение
         if (screenStream) {
             pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
         }
@@ -431,7 +437,8 @@ socket.on('signal', async (data) => {
 async function createOfferForUser(userId, userName, isMuted) {
     const pc = createPeerConnection(userId, userName, isMuted);
     localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-    // Если мы транслируем экран, новый участник должен получить и его тоже
+    
+    // Если у нас уже включена демонстрация, добавляем её в новый Offer
     if (screenStream) {
         pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
     }
@@ -457,6 +464,7 @@ function createPeerConnection(userId, userName, isMuted) {
     };
 
     pc.ontrack = (event) => {
+        // Получаем актуальный поток
         const stream = event.streams[0];
         attachStreamToCell(userId, stream);
         if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
