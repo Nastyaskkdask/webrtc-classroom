@@ -9,6 +9,8 @@ let audioContext;
 const analysers = {}; 
 const userInfo = {}; 
 const watchingState = {}; 
+// Хранилище для объединения аудио и видео потоков от одного пользователя
+const remoteStreams = {}; 
 
 let mediaRecorder;
 let recordedChunks = [];
@@ -202,10 +204,10 @@ screenBtn.onclick = async () => {
         
         const myVideo = document.querySelector('#cell-my-audio video');
         const myWatchBtn = document.querySelector('#cell-my-audio .watch-stream-btn');
-        const myFullscreenBtn = document.querySelector('#cell-my-audio .fullscreen-btn');
         if (myVideo) { myVideo.srcObject = null; myVideo.classList.remove('active'); document.querySelector('#cell-my-audio .user-avatar').style.display = 'flex'; }
         if (myWatchBtn) myWatchBtn.classList.remove('visible');
-        if (myFullscreenBtn) myFullscreenBtn.style.display = 'none';
+        
+        // Убираем класс streaming с ячейки, кнопка полного экрана исчезнет сама
         document.querySelector('#cell-my-audio').classList.remove('streaming');
         
         return;
@@ -242,6 +244,7 @@ screenBtn.onclick = async () => {
             myVideo.classList.add('active');
             myVideo.muted = true;
             document.querySelector('#cell-my-audio .user-avatar').style.display = 'none';
+            // Добавляем класс streaming, кнопка полного экрана появится сама
             document.querySelector('#cell-my-audio').classList.add('streaming');
         }
 
@@ -327,8 +330,9 @@ function createUserCell(id, name, isMe, stream, isMuted) {
             watchingState[id] = true;
             watchBtn.classList.remove('visible');
             videoEl.classList.add('active');
-            avatar.style.display = 'none'; // Скрываем аватарку
-            cell.classList.add('streaming'); // Показываем кнопку полного экрана
+            avatar.style.display = 'none'; 
+            cell.classList.add('streaming'); 
+            videoEl.play().catch(e => console.error("Autoplay blocked:", e));
         };
 
         // Кнопка полного экрана
@@ -367,7 +371,7 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         const volControl = document.createElement('div');
         volControl.className = 'volume-control-v' + (isMuted ? ' muted' : '');
         if (!isMe) {
-            volControl.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
+            volControl.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1" style="--val: 100%;">';
         }
         
         infoBar.appendChild(nameEl);
@@ -381,7 +385,6 @@ function createUserCell(id, name, isMe, stream, isMuted) {
             slider.oninput = (e) => {
                 const val = e.target.value;
                 videoEl.volume = val;
-                // Обновляем визуальное заполнение полосы
                 e.target.style.setProperty('--val', `${val * 100}%`);
                 if (val == 0) volControl.classList.add('muted');
                 else volControl.classList.remove('muted');
@@ -398,7 +401,7 @@ function createUserCell(id, name, isMe, stream, isMuted) {
     }
 }
 
-// Привязка потока
+// Привязка потока (с использованием общего MediaStream)
 function attachStreamToCell(id, stream) {
     const cell = document.getElementById('cell-' + id);
     if (!cell) return;
@@ -413,20 +416,18 @@ function attachStreamToCell(id, stream) {
     
     if (hasVideo) {
         if (!watchingState[id]) {
-            // Если есть видео, но мы не смотрим - показываем кнопку и скрываем аватарку
             watchBtn.classList.add('visible');
             videoEl.classList.remove('active');
             avatar.style.display = 'none'; 
             cell.classList.remove('streaming');
         } else {
-            // Если смотрим - показываем видео
             watchBtn.classList.remove('visible');
             videoEl.classList.add('active');
             avatar.style.display = 'none';
             cell.classList.add('streaming');
+            videoEl.play().catch(e => console.error(e));
         }
     } else {
-        // Если видео нет - показываем аватарку
         watchBtn.classList.remove('visible');
         videoEl.classList.remove('active');
         avatar.style.display = 'flex';
@@ -443,6 +444,7 @@ socket.on('room-users', (data) => {
         if (id !== socket.id) {
             userInfo[id] = { name: info.name, isMuted: info.isMuted };
             watchingState[id] = false;
+            remoteStreams[id] = new MediaStream(); // Инициализируем объединенный поток
             createUserCell(id, info.name, false, null, info.isMuted);
             createOfferForUser(id, info.name, info.isMuted);
         }
@@ -452,6 +454,7 @@ socket.on('room-users', (data) => {
 socket.on('user-joined', (data) => {
     userInfo[data.id] = { name: data.name, isMuted: data.isMuted };
     watchingState[data.id] = false;
+    remoteStreams[data.id] = new MediaStream(); // Инициализируем объединенный поток
     createUserCell(data.id, data.name, false, null, data.isMuted);
 });
 
@@ -512,8 +515,15 @@ function createPeerConnection(userId, userName, isMuted) {
     };
 
     pc.ontrack = (event) => {
-        const stream = event.streams[0];
-        attachStreamToCell(userId, stream);
+        // Добавляем трек в общий поток для этого пользователя
+        if (!remoteStreams[userId]) {
+            remoteStreams[userId] = new MediaStream();
+        }
+        remoteStreams[userId].addTrack(event.track);
+        
+        // Передаем объединенный поток в интерфейс
+        attachStreamToCell(userId, remoteStreams[userId]);
+        
         if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
     };
 
@@ -530,6 +540,7 @@ socket.on('user-left', (userId) => {
     }
     delete userInfo[userId];
     delete watchingState[userId];
+    delete remoteStreams[userId];
 });
 
 function sendMessage() {

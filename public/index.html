@@ -59,11 +59,12 @@
         .fullscreen-btn {
             display: none; position: absolute; bottom: 10px; right: 10px; z-index: 10;
             background: rgba(0,0,0,0.6); border: none; border-radius: 8px; padding: 8px;
-            cursor: pointer; color: white; backdrop-filter: blur(5px);
+            cursor: pointer; color: white; backdrop-filter: blur(5px); transition: 0.2s;
         }
-        .fullscreen-btn:hover { background: rgba(0,0,0,0.8); }
+        .fullscreen-btn:hover { background: rgba(0,0,0,0.8); transform: scale(1.05); }
         .fullscreen-btn svg { width: 20px; height: 20px; fill: white; }
-        .video-container.streaming .fullscreen-btn { display: block; }
+        /* Показываем кнопку, когда у плитки есть класс streaming */
+        .user-cell.streaming .fullscreen-btn { display: block; }
 
         /* Инфо-бар снизу плитки */
         .user-info-bar { padding: 12px 15px; background: rgba(28, 28, 30, 0.8); display: flex; align-items: center; justify-content: space-between; z-index: 2; position: relative; height: 50px;}
@@ -71,7 +72,7 @@
 
         /* Вертикальный ползунок громкости (как на iPhone, без кружка) */
         .volume-control-v { 
-            position: absolute; right: 15px; top: 15px; height: calc(100% - 80px); /* Только над нижней панелью */
+            position: absolute; right: 15px; top: 15px; bottom: 60px; /* Отступ снизу 60px, чтобы не заходить на панель */
             width: 20px; opacity: 0; pointer-events: none; transition: opacity 0.3s;
             display: flex; flex-direction: column; align-items: center; justify-content: center;
             z-index: 10;
@@ -81,17 +82,14 @@
         
         .volume-control-v input { 
             -webkit-appearance: none; width: 100px; height: 4px; 
-            background: rgba(255,255,255,0.3); border-radius: 2px; outline: none;
+            background: linear-gradient(to right, white var(--val, 100%), rgba(255,255,255,0.3) var(--val, 100%)); 
+            border-radius: 2px; outline: none;
             transform: rotate(-90deg); 
             cursor: pointer;
         }
-        /* Убираем стандартный кружок и делаем полосу */
+        /* Убираем стандартный кружок (полоса как на iOS) */
         .volume-control-v input::-webkit-slider-thumb { 
             -webkit-appearance: none; width: 0; height: 0; 
-        }
-        /* Закрашиваем часть полосы (имитация) */
-        .volume-control-v input { 
-            background: linear-gradient(to right, white var(--val, 100%), rgba(255,255,255,0.3) var(--val, 100%));
         }
 
         /* Иконки */
