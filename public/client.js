@@ -1,17 +1,15 @@
 const socket = io();
 let localStream;
-let screenStream; // Поток экрана
+let screenStream; 
 let peers = {};
 let roomId = '';
 let myName = '';
-let timerInterval = null;
 let roomStartTime = null; 
 
 let audioContext;
 const analysers = {}; 
 const userInfo = {}; 
 
-// Переменные для записи
 let mediaRecorder;
 let recordedChunks = [];
 
@@ -29,19 +27,38 @@ const micBtn = document.getElementById('micBtn');
 const screenBtn = document.getElementById('screenBtn');
 const recordBtn = document.getElementById('recordBtn');
 const chatBtn = document.getElementById('chatBtn');
-const timerEl = document.getElementById('timer');
 const leaveBtn = document.getElementById('leaveBtn');
 const closeChatBtn = document.getElementById('closeChatBtn');
 const chatInput = document.getElementById('chatInput');
 const sendBtn = document.getElementById('sendBtn');
 const chatBox = document.getElementById('chat-box');
 
-const iconMicOn = '<svg class="mic-icon mic-on" viewBox="0 0 24 24" style="width:14px;height:14px;fill:#b9bbbe;"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>';
-const iconMicOff = '<svg class="mic-icon mic-off" viewBox="0 0 24 24" style="width:14px;height:14px;fill:#ed4245;"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>';
+// Иконки (SVG)
+const icons = {
+    micOn: '<svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>',
+    micOff: '<svg viewBox="0 0 24 24"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>',
+    screen: '<svg viewBox="0 0 24 24"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
+    record: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 16c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6zm0-9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>',
+    chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg>'
+};
+
+// Устанавливаем иконки на кнопки при загрузке
+micBtn.innerHTML = icons.micOff;
+screenBtn.innerHTML = icons.screen;
+recordBtn.innerHTML = icons.record;
+chatBtn.innerHTML = icons.chat;
 
 document.addEventListener('click', (e) => {
     if (!e.target.closest('.user-cell')) {
         document.querySelectorAll('.user-cell').forEach(c => c.classList.remove('active'));
+    }
+});
+
+// Обработка Enter в чате
+chatInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        sendMessage();
     }
 });
 
@@ -65,10 +82,15 @@ async function startConference(id) {
     roomId = id;
     
     try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        // Запрашиваем и аудио, и ВИДЕО (для демонстрации экрана)
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
         
+        // Микрофон выключен, видео тоже
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) audioTrack.enabled = false; 
+        
+        const videoTrack = localStream.getVideoTracks()[0];
+        if (videoTrack) videoTrack.enabled = false;
 
         joinScreen.classList.add('hidden');
         mainApp.classList.remove('hidden');
@@ -87,6 +109,8 @@ async function startConference(id) {
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
         userInfo['my-audio'] = { name: myName, isMuted: true };
+        
+        // Создаем плитку для себя
         createUserCell('my-audio', myName, true, localStream, true);
         updateMicBtn(false); 
 
@@ -94,26 +118,19 @@ async function startConference(id) {
         socket.emit('toggle-mute', true); 
 
     } catch (err) {
-        console.error('Ошибка доступа к микрофону:', err);
-        alert('Не удалось получить доступ к микрофону. Разрешите доступ в браузере.');
+        console.error('Ошибка доступа к медиа:', err);
+        alert('Не удалось получить доступ к камере/микрофону. Разрешите доступ в браузере.');
     }
-}
-
-function startTimer(startTime) {
-    if (timerInterval) clearInterval(timerInterval);
-    timerInterval = setInterval(() => {
-        const now = Date.now();
-        const secondsElapsed = Math.floor((now - startTime) / 1000);
-        const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
-        const secs = String(secondsElapsed % 60).padStart(2, '0');
-        timerEl.textContent = mins + ':' + secs;
-    }, 1000);
 }
 
 function setupAudioAnalyser(id, stream) {
     if (analysers[id] || !audioContext) return;
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return;
+
     try {
-        const source = audioContext.createMediaStreamSource(stream);
+        const audioStream = new MediaStream([audioTracks[0]]);
+        const source = audioContext.createMediaStreamSource(audioStream);
         const analyser = audioContext.createAnalyser();
         analyser.fftSize = 256;
         source.connect(analyser);
@@ -127,8 +144,9 @@ function setupAudioAnalyser(id, stream) {
             let sum = 0;
             for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
             let average = sum / dataArray.length;
+            
             const cell = document.getElementById('cell-' + id);
-            if (cell && average > 15 && !cell.querySelector('.mic-off')) {
+            if (cell && average > 15 && !cell.querySelector('.icon-mic-off')) {
                 cell.classList.add('speaking');
                 clearTimeout(speakingTimeout);
                 speakingTimeout = setTimeout(() => cell.classList.remove('speaking'), 300);
@@ -148,11 +166,11 @@ copyLinkBtn.onclick = () => {
 
 function updateMicBtn(isOn) {
     if (isOn) {
-        micBtn.textContent = 'Выкл. микрофон';
-        micBtn.className = 'btn btn-danger';
+        micBtn.innerHTML = icons.micOn;
+        micBtn.className = 'btn-icon btn-primary';
     } else {
-        micBtn.textContent = 'Вкл. микрофон';
-        micBtn.className = 'btn btn-primary';
+        micBtn.innerHTML = icons.micOff;
+        micBtn.className = 'btn-icon btn-danger';
     }
 }
 
@@ -168,11 +186,10 @@ micBtn.onclick = () => {
 // --- ДЕМОНСТРАЦИЯ ЭКРАНА ---
 screenBtn.onclick = async () => {
     if (screenStream) {
-        // Остановка демонстрации
+        // Останавливаем
         screenStream.getTracks().forEach(track => track.stop());
         screenStream = null;
-        screenBtn.textContent = 'Экран';
-        screenBtn.className = 'btn btn-secondary';
+        screenBtn.className = 'btn-icon btn-secondary';
         
         // Возвращаем микрофон
         const audioTrack = localStream.getAudioTracks()[0];
@@ -184,14 +201,16 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', false);
         }
 
-        // Обновляем соединение (возвращаем только аудио)
+        // Убираем видео у всех и пересоздаем Offer (только звук)
         for (const userId in peers) {
             const senders = peers[userId].getSenders();
             const videoSender = senders.find(s => s.track && s.track.kind === 'video');
-            if (videoSender) {
-                await peers[userId].removeTrack(videoSender);
-            }
-            // Пересоздаем Offer для обновления
+            if (videoSender) await peers[userId].removeTrack(videoSender);
+            
+            // Удаляем видео-элемент у себя и у других
+            const videoEl = document.querySelector(`#cell-${userId} video`);
+            if(videoEl) { videoEl.srcObject = null; videoEl.classList.remove('active'); videoEl.parentElement.querySelector('.user-avatar').style.display = 'flex'; }
+            
             createOfferForUser(userId, userInfo[userId].name, userInfo[userId].isMuted);
         }
         return;
@@ -199,11 +218,9 @@ screenBtn.onclick = async () => {
 
     try {
         screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-        screenBtn.textContent = 'Стоп экран';
-        screenBtn.className = 'btn btn-danger';
+        screenBtn.className = 'btn-icon btn-danger';
 
-        // Выключаем микрофон, чтобы был слышен только звук экрана (если он есть)
-        // (Но мы захватываем только видео, так что микрофон просто глушим)
+        // Микрофон выключаем
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) {
             audioTrack.enabled = false;
@@ -213,12 +230,8 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', true);
         }
 
-        // Если пользователь нажал "Остановить трансляцию" в браузере
-        screenStream.getVideoTracks()[0].onended = () => {
-            screenBtn.onclick(); // Вызываем остановку
-        };
+        screenStream.getVideoTracks()[0].onended = () => screenBtn.onclick(); // Если закрыли окно шаринга
 
-        // Обновляем соединение для всех пиров (добавляем видеотрек)
         for (const userId in peers) {
             const pc = peers[userId];
             const videoTrack = screenStream.getVideoTracks()[0];
@@ -228,62 +241,55 @@ screenBtn.onclick = async () => {
             await pc.setLocalDescription(offer);
             socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
         }
+        
+        // Показываем видео у себя
+        const myVideo = document.querySelector('#cell-my-audio video');
+        if (myVideo) {
+            myVideo.srcObject = screenStream;
+            myVideo.classList.add('active');
+            myVideo.muted = true;
+            document.querySelector('#cell-my-audio .user-avatar').style.display = 'none';
+        }
+
     } catch (err) {
         console.error('Ошибка захвата экрана:', err);
-        alert('Не удалось начать демонстрацию экрана.');
     }
 };
 
-// --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
+// --- ЗАПИСЬ ---
 recordBtn.onclick = () => {
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-        // Останавливаем запись
         mediaRecorder.stop();
-        recordBtn.textContent = 'Запись';
-        recordBtn.className = 'btn btn-secondary';
+        recordBtn.className = 'btn-icon btn-secondary';
         return;
     }
 
-    // Для записи берем свой микрофон (даже если он выключен, MediaRecorder запишет тишину)
-    // Для записи звука собеседников нужно смешивать потоки через Web Audio API. 
-    // Для простоты запишем только свой микрофон и экран (если он есть).
+    // Для записи берем canvas (видео) и смешиваем звуки
+    // Для простоты пишем свой микрофон + экран, если он есть
     const streamToRecord = new MediaStream();
-    
-    // Добавляем свой микрофон
     localStream.getAudioTracks().forEach(track => streamToRecord.addTrack(track));
-    
-    // Добавляем экран, если он транслируется
-    if (screenStream) {
-        screenStream.getVideoTracks().forEach(track => streamToRecord.addTrack(track));
-    }
+    if (screenStream) screenStream.getVideoTracks().forEach(track => streamToRecord.addTrack(track));
 
     try {
-        mediaRecorder = new MediaRecorder(streamToRecord, { mimeType: 'video/webm' }); // Или audio/webm для чисто звука
+        mediaRecorder = new MediaRecorder(streamToRecord, { mimeType: 'video/webm' });
         recordedChunks = [];
-
-        mediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0) recordedChunks.push(event.data);
-        };
-
+        mediaRecorder.ondataavailable = (event) => { if (event.data.size > 0) recordedChunks.push(event.data); };
         mediaRecorder.onstop = () => {
             const blob = new Blob(recordedChunks, { type: 'video/webm' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.style.display = 'none';
             a.href = url;
-            a.download = `conference_record_${roomId}.webm`;
+            a.download = `record_${roomId}.webm`;
             document.body.appendChild(a);
             a.click();
             window.URL.revokeObjectURL(url);
             document.body.removeChild(a);
         };
-
         mediaRecorder.start();
-        recordBtn.textContent = 'Стоп запись';
-        recordBtn.className = 'btn btn-danger';
+        recordBtn.className = 'btn-icon btn-danger';
     } catch (e) {
-        console.error('Ошибка записи:', e);
-        alert('Ваш браузер не поддерживает запись.');
+        alert('Браузер не поддерживает запись.');
     }
 };
 
@@ -293,7 +299,11 @@ function updateUserIcon(id, isMuted) {
         const nameContainer = cell.querySelector('.user-name');
         const oldIcon = nameContainer.querySelector('svg');
         if (oldIcon) oldIcon.remove();
-        nameContainer.innerHTML = nameContainer.innerHTML + (isMuted ? iconMicOff : iconMicOn);
+        
+        const iconSvg = isMuted ? icons.micOff : icons.micOn;
+        const colorClass = isMuted ? 'icon-mic-off' : 'icon-mic-on';
+        nameContainer.innerHTML = nameContainer.innerHTML + `<span class="${colorClass}">${iconSvg}</span>`;
+        
         if (isMuted) cell.classList.remove('speaking');
     }
 }
@@ -302,6 +312,7 @@ leaveBtn.onclick = () => location.href = window.location.pathname;
 chatBtn.onclick = () => chatPanel.classList.toggle('closed');
 closeChatBtn.onclick = () => chatPanel.classList.add('closed');
 
+// Создание плитки
 function createUserCell(id, name, isMe, stream, isMuted) {
     let cell = document.getElementById('cell-' + id);
     if (!cell) {
@@ -309,35 +320,49 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         cell.id = 'cell-' + id;
         cell.className = 'user-cell';
         
+        const videoContainer = document.createElement('div');
+        videoContainer.className = 'video-container';
+        
+        const videoEl = document.createElement('video');
+        videoEl.autoplay = true;
+        videoEl.playsInline = true;
+        if (isMe) videoEl.muted = true;
+        
         const avatar = document.createElement('div');
         avatar.className = 'user-avatar';
         avatar.textContent = name.charAt(0).toUpperCase();
         
+        videoContainer.appendChild(videoEl);
+        videoContainer.appendChild(avatar);
+        
+        const infoBar = document.createElement('div');
+        infoBar.className = 'user-info-bar';
+        
         const nameEl = document.createElement('div');
         nameEl.className = 'user-name';
-        nameEl.innerHTML = (isMe ? name + ' (Вы)' : name) + (isMuted ? iconMicOff : iconMicOn);
+        const iconSvg = isMuted ? icons.micOff : icons.micOn;
+        const colorClass = isMuted ? 'icon-mic-off' : 'icon-mic-on';
+        nameEl.innerHTML = (isMe ? name + ' (Вы)' : name) + `<span class="${colorClass}">${iconSvg}</span>`;
 
-        const volControl = document.createElement('div');
-        volControl.className = 'volume-control';
+        const volSlider = document.createElement('div');
+        volSlider.className = 'volume-slider-container' + (isMuted ? ' muted' : '');
         if (!isMe) {
-            volControl.innerHTML = '<span>🔈</span><input type="range" min="0" max="1" step="0.1" value="1">';
+            volSlider.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
         }
         
-        cell.appendChild(avatar);
-        cell.appendChild(nameEl);
-        cell.appendChild(volControl);
+        infoBar.appendChild(nameEl);
+        cell.appendChild(videoContainer);
+        cell.appendChild(infoBar);
+        cell.appendChild(volSlider);
         grid.appendChild(cell);
 
-        const audio = document.createElement('audio');
-        audio.id = 'audio-' + id;
-        audio.autoplay = true;
-        if (isMe) audio.muted = true;
-        if (stream) audio.srcObject = stream;
-        document.body.appendChild(audio);
-
-        const slider = volControl.querySelector('input');
+        const slider = volSlider.querySelector('input');
         if (slider) {
-            slider.oninput = (e) => audio.volume = e.target.value;
+            slider.oninput = (e) => {
+                videoEl.volume = e.target.value;
+                if (e.target.value == 0) volSlider.classList.add('muted');
+                else volSlider.classList.remove('muted');
+            };
         }
         
         cell.onclick = (e) => {
@@ -350,18 +375,30 @@ function createUserCell(id, name, isMe, stream, isMuted) {
     }
 }
 
+// Привязка потока (звук и видео)
 function attachStreamToCell(id, stream) {
-    const audio = document.getElementById('audio-' + id);
-    if (audio) {
-        audio.srcObject = stream;
-        setupAudioAnalyser(id, stream);
+    const cell = document.getElementById('cell-' + id);
+    if (!cell) return;
+    
+    const videoEl = cell.querySelector('video');
+    const avatar = cell.querySelector('.user-avatar');
+    
+    videoEl.srcObject = stream;
+    
+    // Если в потоке есть видео - показываем его, иначе аватарку
+    if (stream.getVideoTracks().length > 0) {
+        videoEl.classList.add('active');
+        avatar.style.display = 'none';
+    } else {
+        videoEl.classList.remove('active');
+        avatar.style.display = 'flex';
     }
+
+    setupAudioAnalyser(id, stream);
 }
 
 socket.on('room-users', (data) => {
     roomStartTime = data.startTime;
-    startTimer(roomStartTime);
-
     const users = data.users;
     for (const [id, info] of Object.entries(users)) {
         if (id !== socket.id) {
@@ -424,16 +461,13 @@ function createPeerConnection(userId, userName, isMuted) {
     const pc = new RTCPeerConnection(configuration);
 
     pc.onicecandidate = (event) => {
-        if (event.candidate) {
-            socket.emit('signal', { target: userId, signal: { candidate: event.candidate } });
-        }
+        if (event.candidate) socket.emit('signal', { target: userId, signal: { candidate: event.candidate } });
     };
 
     pc.ontrack = (event) => {
+        // event.streams[0] может меняться при добавлении видео, поэтому привязываем всегда
         attachStreamToCell(userId, event.streams[0]);
-        if (userInfo[userId] && userInfo[userId].isMuted) {
-            updateUserIcon(userId, true);
-        }
+        if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
     };
 
     peers[userId] = pc;
@@ -443,8 +477,6 @@ function createPeerConnection(userId, userName, isMuted) {
 socket.on('user-left', (userId) => {
     const cell = document.getElementById('cell-' + userId);
     if (cell) cell.remove();
-    const audio = document.getElementById('audio-' + userId);
-    if (audio) audio.remove();
     if (peers[userId]) {
         peers[userId].close();
         delete peers[userId];
@@ -452,26 +484,16 @@ socket.on('user-left', (userId) => {
     delete userInfo[userId];
 });
 
-// --- ЧАТ (С обработкой Enter) ---
-sendBtn.onclick = () => {
-    sendMessage();
-};
-
-chatInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-        event.preventDefault(); // Предотвращаем перенос строки
-        sendMessage();
-    }
-});
-
 function sendMessage() {
     const text = chatInput.value.trim();
     if (text) {
         socket.emit('chat-message', { roomId: roomId, message: text, senderName: myName });
         chatInput.value = '';
-        chatInput.focus(); // Возвращаем фокус в поле ввода
+        chatInput.focus();
     }
 }
+
+sendBtn.onclick = sendMessage;
 
 socket.on('chat-message', (data) => {
     const div = document.createElement('div');
