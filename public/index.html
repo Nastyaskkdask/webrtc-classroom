@@ -39,8 +39,8 @@
         .user-cell.active { border-color: var(--accent); }
         .user-cell.speaking { border-color: var(--green); box-shadow: 0 0 20px rgba(48, 209, 88, 0.3); }
         
-        .video-container { flex: 1; display: flex; align-items: center; justify-content: center; background: #000; position: relative; overflow: hidden; }
-        .video-container video { width: 100%; height: 100%; object-fit: contain; display: none; }
+        .video-container { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; position: relative; overflow: hidden; }
+        .video-container video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; }
         .video-container video.active { display: block; }
         
         /* Кнопка "Смотреть трансляцию" */
@@ -65,6 +65,15 @@
         .fullscreen-btn svg { width: 20px; height: 20px; fill: white; }
         /* Показываем кнопку, когда у плитки есть класс streaming */
         .user-cell.streaming .fullscreen-btn { display: block; }
+
+        /* Полный экран: плитка занимает всё, лишнее скрыто */
+        .user-cell:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        .user-cell:fullscreen .user-info-bar, .user-cell:fullscreen .volume-control-v { display: none; }
+        /* Отдельные правила: незнакомый селектор отменил бы весь список */
+        .user-cell:-webkit-full-screen { width: 100%; height: 100%; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        .user-cell:-webkit-full-screen .user-info-bar, .user-cell:-webkit-full-screen .volume-control-v { display: none; }
+        .user-cell.pseudo-fullscreen { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 2000; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        .user-cell.pseudo-fullscreen .user-info-bar, .user-cell.pseudo-fullscreen .volume-control-v { display: none; }
 
         /* Инфо-бар снизу плитки */
         .user-info-bar { padding: 12px 15px; background: rgba(28, 28, 30, 0.8); display: flex; align-items: center; justify-content: space-between; z-index: 2; position: relative; height: 50px;}
