@@ -369,25 +369,70 @@ function renderVideo(id) {
 }
 
 // --- РАСКЛАДКА ---
-// Смотрим трансляцию: она сверху, остальные под ней по 3 в ряд.
-// Не смотрим: плитки распределяются по всему экрану.
+// Без трансляции: одинаковые плитки по центру, чем больше людей, тем они меньше.
+// С трансляцией: она крупно сверху, остальные маленькими плитками по 3 в ряд.
 const phoneScreen = window.matchMedia('(max-width: 768px)');
 
-function columnsFor(count) {
-    if (phoneScreen.matches) return count <= 3 ? 1 : 2;
-    if (count <= 3) return count || 1;
-    if (count === 4) return 2;
-    if (count === 7 || count === 8 || count >= 10) return 4;
-    return 3;
-}
-
 function updateLayout() {
-    const hasStage = Boolean(grid.querySelector('.user-cell.streaming'));
-    grid.classList.toggle('has-stage', hasStage);
-    grid.style.setProperty('--cols', columnsFor(users.size));
+    if (!grid.offsetWidth) return;
+    const phone = phoneScreen.matches;
+    const padX = phone ? 10 : 20;
+    const padY = phone ? 6 : 10;
+    const gap = phone ? 8 : 12;
+    const width = grid.offsetWidth - padX * 2 - (phone ? 0 : 10); // запас на полосу прокрутки
+    const height = grid.offsetHeight - padY * 2;
+    const count = users.size;
+    const stage = grid.querySelector('.user-cell.streaming');
+    grid.classList.toggle('has-stage', Boolean(stage));
+
+    let tileW, tileH;
+    if (stage) {
+        tileW = Math.floor(Math.min((width - 32) / 3, phone ? 200 : 180));
+        tileH = Math.floor(tileW * (phone ? 0.75 : 0.62));
+        const free = count > 1 ? height - tileH - 8 : height;
+        const stageH = phone ? Math.min(free, width * 0.8) : free;
+        grid.style.setProperty('--stage-h', `${Math.max(180, Math.floor(stageH))}px`);
+        grid.style.paddingInline = `${padX}px`;
+
+        // Плитки под трансляцией: по 3, неполный ряд из одной плитки по центру
+        const others = [...grid.children].filter((c) => c !== stage)
+            .sort((a, b) => b.classList.contains('sharing') - a.classList.contains('sharing'));
+        others.forEach((cell, i) => {
+            const aloneInRow = i === others.length - 1 && i % 3 === 0;
+            cell.style.gridColumn = aloneInRow ? '3' : String(2 + i % 3);
+        });
+        grid.classList.remove('overflowing');
+    } else {
+        [...grid.children].forEach((cell) => cell.style.gridColumn = '');
+        const maxCols = phone ? 2 : 4;
+        const maxW = phone ? width : 440;
+        const minW = phone ? 150 : 220;
+        let best = { w: 0, cols: 1, ratio: 9 / 16 };
+        for (let cols = 1; cols <= Math.min(maxCols, count); cols++) {
+            const rows = Math.ceil(count / cols);
+            const ratio = phone && cols > 1 ? 0.75 : 9 / 16;
+            const w = Math.min(maxW, (width - gap * (cols - 1)) / cols, (height - gap * (rows - 1)) / rows / ratio);
+            if (w > best.w) best = { w, cols, ratio };
+        }
+        // Все не помещаются: оставляем читаемый размер и включаем прокрутку
+        if (best.w < minW) {
+            const cols = Math.max(1, Math.min(maxCols, count, Math.floor((width + gap) / (minW + gap))));
+            best = { w: Math.min(maxW, (width - gap * (cols - 1)) / cols), cols, ratio: phone && cols > 1 ? 0.75 : 9 / 16 };
+        }
+        tileW = Math.floor(best.w);
+        tileH = Math.floor(tileW * best.ratio);
+        const rows = Math.ceil(count / best.cols);
+        grid.classList.toggle('overflowing', rows * tileH + (rows - 1) * gap > height);
+        // Боковые отступы не дают уместить в ряд больше плиток, чем рассчитано
+        const spare = width - best.cols * tileW - (best.cols - 1) * gap;
+        grid.style.paddingInline = `${padX + Math.max(0, Math.floor(spare / 2))}px`;
+    }
+    grid.style.setProperty('--tile-w', `${tileW}px`);
+    grid.style.setProperty('--tile-h', `${tileH}px`);
 }
 
-phoneScreen.addEventListener('change', updateLayout);
+// Пересчёт при повороте телефона, изменении окна и открытии чата
+new ResizeObserver(updateLayout).observe(grid, { box: 'border-box' });
 
 function setSharing(id, isSharing) {
     const user = users.get(id);

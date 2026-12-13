@@ -15,7 +15,7 @@
 
         #main { flex: 1; display: flex; flex-direction: column; position: relative; min-width: 0; height: 100%; }
         
-        header { padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; position: absolute; top: 0; left: 0; right: 0; z-index: 50; pointer-events: none; }
+        header { padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; position: relative; z-index: 50; }
         .room-info { display: flex; align-items: center; gap: 10px; background: rgba(44, 44, 46, 0.7); padding: 8px 15px; border-radius: 10px; backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); border: 1px solid rgba(255,255,255,0.1); box-shadow: 0 4px 15px rgba(0,0,0,0.3); pointer-events: auto; }
         .copy-btn { background: var(--accent); border: none; color: white; padding: 5px 10px; border-radius: 6px; cursor: pointer; transition: 0.2s; font-weight: 600; font-size: 0.85rem; }
         .copy-btn:hover { background: #0070d8; }
@@ -23,144 +23,111 @@
         .leave-top-btn { background: rgba(255, 69, 58, 0.9); color: white; border: none; padding: 8px 15px; border-radius: 8px; cursor: pointer; font-weight: 600; transition: 0.2s; backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); box-shadow: 0 4px 15px rgba(0,0,0,0.3); pointer-events: auto; }
         .leave-top-btn:hover { background: var(--red); }
 
-        /* Сетка участников */
+        /* Сетка участников: размеры плиток считает client.js (как в Discord) */
         #grid {
-            flex: 1; min-height: 0; padding: 80px 20px 100px 20px; display: grid; gap: 20px;
-            grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
-            grid-auto-rows: minmax(200px, 1fr); /* ряды заполняют экран, но не сжимаются */
+            flex: 1; min-height: 0; padding: 10px 20px; gap: 12px;
+            display: flex; flex-wrap: wrap; justify-content: center; align-content: center;
             overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
         }
+        #grid.overflowing { align-content: flex-start; }
 
-        /* Плитка участника */
-        .user-cell { 
-            background: rgba(44, 44, 46, 0.8); border-radius: 16px; display: flex; flex-direction: column; 
-            position: relative; cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s; border: 2px solid transparent; 
-            overflow: hidden; min-width: 0; min-height: 0; box-shadow: 0 8px 25px rgba(0,0,0,0.4); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+        /* Плитка участника. container-type позволяет масштабировать всё внутри вместе с ней */
+        .user-cell {
+            width: var(--tile-w, 320px); height: var(--tile-h, 180px); flex: none; container-type: size;
+            background: rgba(44, 44, 46, 0.8); border-radius: 12px; display: flex; flex-direction: column;
+            position: relative; cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s; border: 2px solid transparent;
+            overflow: hidden; box-shadow: 0 6px 18px rgba(0,0,0,0.4);
         }
         .user-cell.active { border-color: var(--accent); }
-        .user-cell.speaking { border-color: var(--green); box-shadow: 0 0 20px rgba(48, 209, 88, 0.3); }
-        
+        .user-cell.speaking { border-color: var(--green); box-shadow: 0 0 16px rgba(48, 209, 88, 0.35); }
+        .user-cell.sharing { order: -1; }
+
         .video-container { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; position: relative; overflow: hidden; }
         .video-container video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; }
         .video-container video.active { display: block; }
-        
+
         /* Кнопка "Смотреть трансляцию" */
         .watch-stream-btn {
-            display: none; position: absolute; z-index: 5; padding: 10px 20px;
-            background: var(--accent); color: white; border: none; border-radius: 20px;
-            font-weight: 600; cursor: pointer; box-shadow: 0 4px 15px rgba(10, 132, 255, 0.5); transition: transform 0.2s;
+            display: none; position: absolute; z-index: 5; max-width: 92%; padding: 0.6em 1.2em;
+            background: var(--accent); color: white; border: none; border-radius: 20px; font-size: clamp(0.65rem, 4.5cqw, 0.95rem);
+            font-weight: 600; cursor: pointer; box-shadow: 0 4px 15px rgba(10, 132, 255, 0.5);
         }
-        .watch-stream-btn:hover { transform: scale(1.05); }
         .watch-stream-btn.visible { display: block; }
 
-        /* Аватарка по центру */
-        .user-avatar { width: 80px; height: 80px; background: linear-gradient(135deg, #0a84ff, #5e5ce6); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: bold; color: white; position: absolute; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
-        
-        /* Кнопка на весь экран (появляется при просмотре видео) */
-        .fullscreen-btn {
-            display: none; position: absolute; bottom: 10px; right: 10px; z-index: 10;
-            background: rgba(0,0,0,0.6); border: none; border-radius: 8px; padding: 8px;
-            cursor: pointer; color: white; backdrop-filter: blur(5px); transition: 0.2s;
-        }
-        .fullscreen-btn:hover { background: rgba(0,0,0,0.8); transform: scale(1.05); }
+        .user-avatar { width: min(72px, 36cqmin); height: min(72px, 36cqmin); font-size: min(30px, 16cqmin); background: linear-gradient(135deg, #0a84ff, #5e5ce6); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: bold; color: white; position: absolute; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
+
+        .fullscreen-btn { display: none; position: absolute; bottom: 10px; right: 10px; z-index: 10; background: rgba(0,0,0,0.6); border: none; border-radius: 8px; padding: 8px; cursor: pointer; color: white; }
+        .fullscreen-btn:hover { background: rgba(0,0,0,0.85); }
         .fullscreen-btn svg { width: 20px; height: 20px; fill: white; }
-        /* Показываем кнопку, когда у плитки есть класс streaming */
         .user-cell.streaming .fullscreen-btn { display: block; }
 
-        /* Демонстрирующие идут первыми */
-        .user-cell.sharing { order: -1; }
+        .close-stream-btn { display: none; position: absolute; top: 10px; left: 10px; z-index: 10; padding: 8px 12px; border: none; border-radius: 8px; background: rgba(0,0,0,0.65); color: white; font-weight: 600; cursor: pointer; }
+        .user-cell.streaming .close-stream-btn { display: block; }
 
-        /* Режим просмотра: трансляция сверху, остальные по 3 под ней */
-        #grid.has-stage { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; }
-        #grid.has-stage .user-cell { height: 170px; }
-        #grid.has-stage .user-cell.streaming { grid-column: 1 / -1; order: -2; height: calc(100dvh - 290px); min-height: 280px; cursor: default; }
-        #grid.has-stage .user-cell:not(.streaming) .user-avatar { width: 48px; height: 48px; font-size: 20px; }
-        #grid.has-stage .user-cell:not(.streaming) .user-info-bar { height: 34px; padding: 6px 8px; }
-        #grid.has-stage .user-cell:not(.streaming) .user-name { font-size: 0.75rem; gap: 4px; }
-        #grid.has-stage .user-cell:not(.streaming) .watch-stream-btn { padding: 8px 10px; font-size: 0.7rem; }
-        #grid.has-stage .user-cell:not(.streaming) .volume-control-v { top: 0; bottom: 34px; right: 4px; }
-        #grid.has-stage .user-cell:not(.streaming) .volume-control-v input { width: 80px; }
-        .user-name { min-width: 0; }
+        .user-info-bar { height: clamp(24px, 18cqh, 44px); padding: 0 clamp(6px, 3cqw, 14px); background: rgba(28, 28, 30, 0.9); display: flex; align-items: center; flex-shrink: 0; position: relative; z-index: 2; }
+        .user-name { min-width: 0; display: flex; align-items: center; gap: 6px; font-size: clamp(0.7rem, 4cqw, 0.95rem); font-weight: 600; }
         .user-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .user-name span:last-child { display: flex; flex-shrink: 0; }
         .user-name svg { width: 1.2em; height: 1.2em; fill: currentColor; }
 
-        /* Кнопка выхода из просмотра */
-        .close-stream-btn { display: none; position: absolute; top: 10px; left: 10px; z-index: 10; padding: 8px 12px; border: none; border-radius: 8px; background: rgba(0,0,0,0.65); color: white; font-weight: 600; cursor: pointer; }
-        .user-cell.streaming .close-stream-btn { display: block; }
-        .user-cell.pseudo-fullscreen .close-stream-btn { top: calc(10px + env(safe-area-inset-top)); }
+        /* Громкость: длина и толщина зависят от размера плитки */
+        .volume-control-v {
+            position: absolute; right: 6px; top: 0; bottom: clamp(24px, 18cqh, 44px); width: 24px; z-index: 10;
+            display: flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; transition: opacity 0.3s;
+        }
+        .user-cell.active .volume-control-v { opacity: 1; pointer-events: auto; }
+        .volume-control-v input {
+            -webkit-appearance: none; appearance: none; flex: none; width: min(140px, 55cqh); height: 20px; outline: none; cursor: pointer;
+            --thick: clamp(3px, 2cqh, 6px);
+            background: linear-gradient(to right, white var(--val, 100%), rgba(255,255,255,0.3) var(--val, 100%)) center / 100% var(--thick) no-repeat;
+            transform: rotate(-90deg); touch-action: none;
+        }
+        .volume-control-v input::-webkit-slider-thumb { -webkit-appearance: none; width: 1px; height: 20px; opacity: 0; }
+        .volume-control-v input::-moz-range-thumb { width: 1px; height: 20px; opacity: 0; border: none; }
+
+        /* Режим просмотра: трансляция сверху, под ней маленькие плитки по 3 в ряд */
+        #grid.has-stage { display: grid; grid-template-columns: 1fr repeat(3, var(--tile-w)) 1fr; grid-auto-rows: max-content; align-content: start; column-gap: 8px; row-gap: 8px; }
+        #grid.has-stage .user-cell.streaming { grid-column: 1 / -1; order: -2; width: 100%; height: var(--stage-h); cursor: default; }
 
         /* Новые сообщения и значок записи */
         #chatBtn { position: relative; }
         .chat-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--red); font-size: 0.75rem; font-weight: 700; line-height: 20px; }
-        #chat-toast { position: absolute; left: 50%; bottom: 105px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(360px, 90%); padding: 10px 14px; border-radius: 12px; border: 1px solid var(--accent); background: rgba(44,44,46,0.95); cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 8px 25px rgba(0,0,0,0.5); }
-        .rec-mark { display: none; position: absolute; top: 10px; right: 10px; z-index: 8; padding: 3px 8px; border-radius: 6px; background: var(--red); font-size: 0.7rem; font-weight: 700; }
+        #chat-toast { position: absolute; left: 50%; bottom: 95px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(360px, 90%); padding: 10px 14px; border-radius: 12px; border: 1px solid var(--accent); background: rgba(44,44,46,0.95); cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 8px 25px rgba(0,0,0,0.5); }
+        .rec-mark { display: none; position: absolute; top: 6px; right: 6px; z-index: 8; padding: 2px 6px; border-radius: 6px; background: var(--red); font-size: 0.65rem; font-weight: 700; }
         .user-cell.recording .rec-mark { display: block; }
 
-        /* Полный экран: плитка занимает всё, лишнее скрыто */
-        .user-cell:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        /* Полный экран. !important перебивает размеры из сетки */
+        .user-cell:fullscreen { width: 100% !important; height: 100% !important; border: none; border-radius: 0; background: #000; }
         .user-cell:fullscreen .user-info-bar, .user-cell:fullscreen .volume-control-v { display: none; }
         /* Отдельные правила: незнакомый селектор отменил бы весь список */
-        .user-cell:-webkit-full-screen { width: 100%; height: 100%; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        .user-cell:-webkit-full-screen { width: 100% !important; height: 100% !important; border: none; border-radius: 0; background: #000; }
         .user-cell:-webkit-full-screen .user-info-bar, .user-cell:-webkit-full-screen .volume-control-v { display: none; }
-        .user-cell.pseudo-fullscreen { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 2000; aspect-ratio: auto; border: none; border-radius: 0; background: #000; }
+        .user-cell.pseudo-fullscreen { position: fixed; inset: 0; width: 100vw !important; height: 100dvh !important; z-index: 2000; border: none; border-radius: 0; background: #000; }
         .user-cell.pseudo-fullscreen .user-info-bar, .user-cell.pseudo-fullscreen .volume-control-v { display: none; }
-
-        /* Инфо-бар снизу плитки */
-        .user-info-bar { padding: 12px 15px; background: rgba(28, 28, 30, 0.8); display: flex; align-items: center; justify-content: space-between; z-index: 2; position: relative; height: 50px;}
-        .user-name { font-size: 0.95rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-
-        /* Вертикальный ползунок громкости (как на iPhone, без кружка) */
-        .volume-control-v { 
-            position: absolute; right: 15px; top: 15px; bottom: 60px; /* Отступ снизу 60px, чтобы не заходить на панель */
-            width: 20px; opacity: 0; pointer-events: none; transition: opacity 0.3s;
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            z-index: 10;
-        }
-        
-        .user-cell.active .volume-control-v { opacity: 1; pointer-events: auto; }
-        
-        .volume-control-v input { 
-            -webkit-appearance: none; width: 100px; height: 4px; 
-            background: linear-gradient(to right, white var(--val, 100%), rgba(255,255,255,0.3) var(--val, 100%)); 
-            border-radius: 2px; outline: none;
-            transform: rotate(-90deg); 
-            cursor: pointer;
-        }
-        /* Убираем стандартный кружок (полоса как на iOS) */
-        .volume-control-v input::-webkit-slider-thumb { 
-            -webkit-appearance: none; width: 0; height: 0; 
-        }
+        .user-cell.pseudo-fullscreen .close-stream-btn { top: calc(10px + env(safe-area-inset-top)); }
 
         /* Иконки */
         .icon { width: 20px; height: 20px; fill: currentColor; }
         .icon-mic-off { color: var(--red); }
         .icon-mic-on { color: var(--text-muted); }
 
-        /* ПАРЯЩАЯ ПАНЕЛЬ УПРАВЛЕНИЯ */
-        #controls { 
-            position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%);
-            padding: 12px 24px; background: rgba(44, 44, 46, 0.75); 
-            backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-            border: 1px solid rgba(255,255,255,0.15); border-radius: 30px;
-            display: flex; justify-content: center; gap: 15px; z-index: 10;
-            box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+        /* Панель управления занимает своё место: плитки не заезжают под неё */
+        #controls {
+            align-self: center; flex-shrink: 0; margin: 6px 0 16px; padding: 10px 20px; position: relative; z-index: 10;
+            background: rgba(44, 44, 46, 0.9); border: 1px solid rgba(255,255,255,0.15); border-radius: 30px;
+            display: flex; justify-content: center; gap: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
         }
-        
-        .btn-icon { 
-            width: 50px; height: 50px; border-radius: 50%; border: none; 
-            cursor: pointer; transition: all 0.2s; color: white; display: flex; 
-            align-items: center; justify-content: center; box-shadow: 0 2px 10px rgba(0,0,0,0.3);
-        }
+        .btn-icon { width: 46px; height: 46px; border-radius: 50%; border: none; cursor: pointer; transition: all 0.2s; color: white; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
         .btn-icon svg { width: 24px; height: 24px; fill: currentColor; }
         .btn-icon:hover { transform: scale(1.08); }
         .btn-primary { background: var(--accent); }
         .btn-danger { background: var(--red); }
         .btn-secondary { background: rgba(255, 255, 255, 0.15); }
 
-        /* Чат */
-        #chat-panel { width: 320px; background: rgba(28, 28, 30, 0.95); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); display: flex; flex-direction: column; border-left: 1px solid rgba(255,255,255,0.1); transition: right 0.3s ease; position: absolute; right: -320px; top: 0; bottom: 0; z-index: 100; box-shadow: -5px 0 25px rgba(0,0,0,0.3); }
-        #chat-panel.open { right: 0; }
+        /* Чат: на ПК сдвигает плитки, а не накрывает их */
+        #chat-panel { width: 0; flex-shrink: 0; overflow: hidden; visibility: hidden; display: flex; flex-direction: column; background: rgba(28, 28, 30, 0.98); transition: width 0.25s ease, visibility 0.25s; z-index: 100; }
+        #chat-panel.open { width: 320px; visibility: visible; border-left: 1px solid rgba(255,255,255,0.1); }
+        #chat-panel > * { min-width: 320px; }
         .chat-header { padding: 20px; border-bottom: 1px solid rgba(255,255,255,0.1); font-weight: 700; display: flex; justify-content: space-between; font-size: 1.1rem; }
         .close-chat { cursor: pointer; color: var(--text-muted); font-weight: bold; }
         #chat-box { flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
@@ -183,13 +150,14 @@
 
         /* Мобильная адаптация */
         @media (max-width: 768px) {
-            #grid { padding: 75px 10px calc(100px + env(safe-area-inset-bottom)) 10px; gap: 10px; grid-auto-rows: minmax(160px, 1fr); }
-            #grid.has-stage .user-cell { height: 120px; }
-            #grid.has-stage .user-cell.streaming { height: 42dvh; min-height: 240px; }
+            #grid { padding: 6px 10px; gap: 8px; }
             header { padding: 10px; }
-            #controls { padding: 10px 15px; gap: 10px; bottom: 15px; }
+            #controls { padding: 8px 15px; gap: 10px; margin-bottom: calc(10px + env(safe-area-inset-bottom)); }
             .btn-icon { width: 45px; height: 45px; }
-            #chat-panel { width: 100%; right: -100%; }
+            /* На телефоне чат открывается поверх всего экрана */
+            #chat-panel { position: absolute; top: 0; bottom: 0; right: -100%; width: 100%; transition: right 0.25s ease, visibility 0.25s; }
+            #chat-panel.open { right: 0; width: 100%; }
+            #chat-panel > * { min-width: 0; }
         }
     </style>
 </head>
