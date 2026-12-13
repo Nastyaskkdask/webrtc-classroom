@@ -8,7 +8,6 @@ let myName = '';
 let audioContext;
 const analysers = {}; 
 const userInfo = {}; 
-// Храним состояние "пользователь смотрит трансляцию" (для каждого ID)
 const watchingState = {}; 
 
 let mediaRecorder;
@@ -39,7 +38,8 @@ const icons = {
     micOff: '<svg viewBox="0 0 24 24"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>',
     screen: '<svg viewBox="0 0 24 24"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
     record: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 16c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6zm0-9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>',
-    chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg>'
+    chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg>',
+    fullscreen: '<svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>'
 };
 
 micBtn.innerHTML = icons.micOff;
@@ -100,7 +100,7 @@ async function startConference(id) {
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
         userInfo['my-audio'] = { name: myName, isMuted: true };
-        watchingState['my-audio'] = true; // Себя мы "смотрим" всегда
+        watchingState['my-audio'] = true; 
         createUserCell('my-audio', myName, true, localStream, true);
         updateMicBtn(false); 
 
@@ -180,7 +180,6 @@ screenBtn.onclick = async () => {
         screenStream = null;
         screenBtn.className = 'btn-icon btn-secondary';
         
-        // Возвращаем микрофон
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) {
             audioTrack.enabled = true;
@@ -190,7 +189,6 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', false);
         }
 
-        // Убираем видео у всех
         for (const userId in peers) {
             const senders = peers[userId].getSenders();
             const videoSender = senders.find(s => s.track && s.track.kind === 'video');
@@ -204,8 +202,11 @@ screenBtn.onclick = async () => {
         
         const myVideo = document.querySelector('#cell-my-audio video');
         const myWatchBtn = document.querySelector('#cell-my-audio .watch-stream-btn');
+        const myFullscreenBtn = document.querySelector('#cell-my-audio .fullscreen-btn');
         if (myVideo) { myVideo.srcObject = null; myVideo.classList.remove('active'); document.querySelector('#cell-my-audio .user-avatar').style.display = 'flex'; }
         if (myWatchBtn) myWatchBtn.classList.remove('visible');
+        if (myFullscreenBtn) myFullscreenBtn.style.display = 'none';
+        document.querySelector('#cell-my-audio').classList.remove('streaming');
         
         return;
     }
@@ -235,13 +236,13 @@ screenBtn.onclick = async () => {
             socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
         }
         
-        // Себе включаем видео сразу
         const myVideo = document.querySelector('#cell-my-audio video');
         if (myVideo) {
             myVideo.srcObject = screenStream;
             myVideo.classList.add('active');
             myVideo.muted = true;
             document.querySelector('#cell-my-audio .user-avatar').style.display = 'none';
+            document.querySelector('#cell-my-audio').classList.add('streaming');
         }
 
     } catch (err) {
@@ -322,12 +323,27 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         watchBtn.className = 'watch-stream-btn';
         watchBtn.textContent = 'Смотреть трансляцию';
         watchBtn.onclick = (e) => {
-            e.stopPropagation(); // Чтобы не срабатывал клик по плитке
+            e.stopPropagation();
             watchingState[id] = true;
             watchBtn.classList.remove('visible');
             videoEl.classList.add('active');
-            avatar.style.display = 'none';
-            // Т.к. поток уже привязан через srcObject, видео просто начнет отображаться
+            avatar.style.display = 'none'; // Скрываем аватарку
+            cell.classList.add('streaming'); // Показываем кнопку полного экрана
+        };
+
+        // Кнопка полного экрана
+        const fullscreenBtn = document.createElement('button');
+        fullscreenBtn.className = 'fullscreen-btn';
+        fullscreenBtn.innerHTML = icons.fullscreen;
+        fullscreenBtn.onclick = (e) => {
+            e.stopPropagation();
+            if (videoEl.requestFullscreen) {
+                videoEl.requestFullscreen();
+            } else if (videoEl.webkitRequestFullscreen) {
+                videoEl.webkitRequestFullscreen();
+            } else if (videoEl.msRequestFullscreen) {
+                videoEl.msRequestFullscreen();
+            }
         };
         
         const avatar = document.createElement('div');
@@ -337,6 +353,7 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         videoContainer.appendChild(videoEl);
         videoContainer.appendChild(avatar);
         videoContainer.appendChild(watchBtn);
+        videoContainer.appendChild(fullscreenBtn);
         
         const infoBar = document.createElement('div');
         infoBar.className = 'user-info-bar';
@@ -362,8 +379,11 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         const slider = volControl.querySelector('input');
         if (slider) {
             slider.oninput = (e) => {
-                videoEl.volume = e.target.value;
-                if (e.target.value == 0) volControl.classList.add('muted');
+                const val = e.target.value;
+                videoEl.volume = val;
+                // Обновляем визуальное заполнение полосы
+                e.target.style.setProperty('--val', `${val * 100}%`);
+                if (val == 0) volControl.classList.add('muted');
                 else volControl.classList.remove('muted');
             };
         }
@@ -392,21 +412,26 @@ function attachStreamToCell(id, stream) {
     const hasVideo = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
     
     if (hasVideo) {
-        // Если видео есть, показываем кнопку (если пользователь еще не нажал смотреть)
         if (!watchingState[id]) {
+            // Если есть видео, но мы не смотрим - показываем кнопку и скрываем аватарку
             watchBtn.classList.add('visible');
             videoEl.classList.remove('active');
-            avatar.style.display = 'flex';
+            avatar.style.display = 'none'; 
+            cell.classList.remove('streaming');
         } else {
+            // Если смотрим - показываем видео
             watchBtn.classList.remove('visible');
             videoEl.classList.add('active');
             avatar.style.display = 'none';
+            cell.classList.add('streaming');
         }
     } else {
+        // Если видео нет - показываем аватарку
         watchBtn.classList.remove('visible');
         videoEl.classList.remove('active');
         avatar.style.display = 'flex';
-        watchingState[id] = false; // Сбрасываем, если трансляция кончилась
+        cell.classList.remove('streaming');
+        watchingState[id] = false; 
     }
 
     setupAudioAnalyser(id, stream);

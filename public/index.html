@@ -55,32 +55,44 @@
         /* Аватарка по центру */
         .user-avatar { width: 80px; height: 80px; background: linear-gradient(135deg, #0a84ff, #5e5ce6); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: bold; color: white; position: absolute; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
         
+        /* Кнопка на весь экран (появляется при просмотре видео) */
+        .fullscreen-btn {
+            display: none; position: absolute; bottom: 10px; right: 10px; z-index: 10;
+            background: rgba(0,0,0,0.6); border: none; border-radius: 8px; padding: 8px;
+            cursor: pointer; color: white; backdrop-filter: blur(5px);
+        }
+        .fullscreen-btn:hover { background: rgba(0,0,0,0.8); }
+        .fullscreen-btn svg { width: 20px; height: 20px; fill: white; }
+        .video-container.streaming .fullscreen-btn { display: block; }
+
         /* Инфо-бар снизу плитки */
         .user-info-bar { padding: 12px 15px; background: rgba(28, 28, 30, 0.8); display: flex; align-items: center; justify-content: space-between; z-index: 2; position: relative; height: 50px;}
         .user-name { font-size: 0.95rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 
-        /* Вертикальный ползунок громкости (как на фото 2) */
+        /* Вертикальный ползунок громкости (как на iPhone, без кружка) */
         .volume-control-v { 
-            position: absolute; right: 15px; top: 15px; bottom: 15px; /* На всю высоту видео */
-            width: 30px; opacity: 0; pointer-events: none; transition: opacity 0.3s;
+            position: absolute; right: 15px; top: 15px; height: calc(100% - 80px); /* Только над нижней панелью */
+            width: 20px; opacity: 0; pointer-events: none; transition: opacity 0.3s;
             display: flex; flex-direction: column; align-items: center; justify-content: center;
             z-index: 10;
         }
         
         .user-cell.active .volume-control-v { opacity: 1; pointer-events: auto; }
         
-        /* Сам инпут (поворачиваем на -90 градусов, чтобы был вертикальным) */
         .volume-control-v input { 
-            -webkit-appearance: none; width: 150px; height: 6px; 
-            background: rgba(255,255,255,0.3); border-radius: 3px; outline: none;
-            transform: rotate(-90deg); /* Поворот */
+            -webkit-appearance: none; width: 100px; height: 4px; 
+            background: rgba(255,255,255,0.3); border-radius: 2px; outline: none;
+            transform: rotate(-90deg); 
             cursor: pointer;
         }
+        /* Убираем стандартный кружок и делаем полосу */
         .volume-control-v input::-webkit-slider-thumb { 
-            -webkit-appearance: none; width: 16px; height: 16px; background: white; border-radius: 50%; 
-            cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+            -webkit-appearance: none; width: 0; height: 0; 
         }
-        .volume-control-v.muted input::-webkit-slider-thumb { background: var(--red); }
+        /* Закрашиваем часть полосы (имитация) */
+        .volume-control-v input { 
+            background: linear-gradient(to right, white var(--val, 100%), rgba(255,255,255,0.3) var(--val, 100%));
+        }
 
         /* Иконки */
         .icon { width: 20px; height: 20px; fill: currentColor; }
