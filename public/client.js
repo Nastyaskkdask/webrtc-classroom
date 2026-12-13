@@ -83,7 +83,7 @@ async function startConference(id) {
     
     try {
         // Запрашиваем и аудио, и ВИДЕО (для демонстрации экрана)
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         
         // Микрофон выключен, видео тоже
         const audioTrack = localStream.getAudioTracks()[0];
