@@ -32,7 +32,6 @@ const chatInput = document.getElementById('chatInput');
 const sendBtn = document.getElementById('sendBtn');
 const chatBox = document.getElementById('chat-box');
 
-// Иконки (SVG)
 const icons = {
     micOn: '<svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>',
     micOff: '<svg viewBox="0 0 24 24"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>',
@@ -79,15 +78,12 @@ async function startConference(id) {
     roomId = id;
     
     try {
-        // Запрашиваем ТОЛЬКО аудио
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) audioTrack.enabled = false; 
 
         joinScreen.classList.add('hidden');
         mainApp.classList.remove('hidden');
-        chatPanel.classList.remove('hidden');
         
         roomCodeDisplay.textContent = roomId;
         micBtn.disabled = false;
@@ -177,12 +173,10 @@ micBtn.onclick = () => {
 // --- ДЕМОНСТРАЦИЯ ЭКРАНА ---
 screenBtn.onclick = async () => {
     if (screenStream) {
-        // Останавливаем
         screenStream.getTracks().forEach(track => track.stop());
         screenStream = null;
         screenBtn.className = 'btn-icon btn-secondary';
         
-        // Возвращаем микрофон
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) {
             audioTrack.enabled = true;
@@ -192,7 +186,6 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', false);
         }
 
-        // Пересоздаем Offer
         for (const userId in peers) {
             const senders = peers[userId].getSenders();
             const videoSender = senders.find(s => s.track && s.track.kind === 'video');
@@ -206,7 +199,6 @@ screenBtn.onclick = async () => {
         
         const myVideo = document.querySelector('#cell-my-audio video');
         if (myVideo) { myVideo.srcObject = null; myVideo.classList.remove('active'); document.querySelector('#cell-my-audio .user-avatar').style.display = 'flex'; }
-        
         return;
     }
 
@@ -214,7 +206,6 @@ screenBtn.onclick = async () => {
         screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
         screenBtn.className = 'btn-icon btn-danger';
 
-        // Микрофон выключаем
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) {
             audioTrack.enabled = false;
@@ -256,7 +247,6 @@ recordBtn.onclick = () => {
         recordBtn.className = 'btn-icon btn-secondary';
         return;
     }
-
     const streamToRecord = new MediaStream();
     localStream.getAudioTracks().forEach(track => streamToRecord.addTrack(track));
     if (screenStream) screenStream.getVideoTracks().forEach(track => streamToRecord.addTrack(track));
@@ -279,16 +269,14 @@ recordBtn.onclick = () => {
         };
         mediaRecorder.start();
         recordBtn.className = 'btn-icon btn-danger';
-    } catch (e) {
-        alert('Браузер не поддерживает запись.');
-    }
+    } catch (e) { alert('Браузер не поддерживает запись.'); }
 };
 
 function updateUserIcon(id, isMuted) {
     const cell = document.getElementById('cell-' + id);
     if (cell) {
         const nameContainer = cell.querySelector('.user-name');
-        const oldIcon = nameContainer.querySelector('svg');
+        const oldIcon = nameContainer.querySelector('span');
         if (oldIcon) oldIcon.remove();
         
         const iconSvg = isMuted ? icons.micOff : icons.micOn;
@@ -300,8 +288,8 @@ function updateUserIcon(id, isMuted) {
 }
 
 leaveBtn.onclick = () => location.href = window.location.pathname;
-chatBtn.onclick = () => chatPanel.classList.toggle('closed');
-closeChatBtn.onclick = () => chatPanel.classList.add('closed');
+chatBtn.onclick = () => chatPanel.classList.toggle('open');
+closeChatBtn.onclick = () => chatPanel.classList.remove('open');
 
 function createUserCell(id, name, isMe, stream, isMuted) {
     let cell = document.getElementById('cell-' + id);
@@ -334,24 +322,24 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         const colorClass = isMuted ? 'icon-mic-off' : 'icon-mic-on';
         nameEl.innerHTML = (isMe ? name + ' (Вы)' : name) + `<span class="${colorClass}">${iconSvg}</span>`;
 
-        const volSlider = document.createElement('div');
-        volSlider.className = 'volume-slider-container' + (isMuted ? ' muted' : '');
+        const volControl = document.createElement('div');
+        volControl.className = 'volume-control' + (isMuted ? ' muted' : '');
         if (!isMe) {
-            volSlider.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
+            volControl.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
         }
         
         infoBar.appendChild(nameEl);
+        infoBar.appendChild(volControl);
         cell.appendChild(videoContainer);
         cell.appendChild(infoBar);
-        cell.appendChild(volSlider);
         grid.appendChild(cell);
 
-        const slider = volSlider.querySelector('input');
+        const slider = volControl.querySelector('input');
         if (slider) {
             slider.oninput = (e) => {
                 videoEl.volume = e.target.value;
-                if (e.target.value == 0) volSlider.classList.add('muted');
-                else volSlider.classList.remove('muted');
+                if (e.target.value == 0) volControl.classList.add('muted');
+                else volControl.classList.remove('muted');
             };
         }
         
@@ -399,6 +387,15 @@ socket.on('room-users', (data) => {
 socket.on('user-joined', (data) => {
     userInfo[data.id] = { name: data.name, isMuted: data.isMuted };
     createUserCell(data.id, data.name, false, null, data.isMuted);
+    // Если мы транслируем экран, новому участнику нужно сразу отправить видеотрек
+    if (screenStream) {
+        const pc = createPeerConnection(data.id, data.name, data.isMuted);
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+        pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+        // Ждем, пока он пришлет offer, но мы должны сами инициировать, если он нас видит.
+        // Однако user-joined сам по себе не создает соединение. Соединение создает новый участник.
+        // Поэтому в createPeerConnection мы должны проверять наличие screenStream.
+    }
 });
 
 socket.on('user-muted', ({ id, isMuted }) => {
@@ -413,6 +410,10 @@ socket.on('signal', async (data) => {
     if (!pc) {
         pc = createPeerConnection(sender, senderName || 'Участник', false);
         localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+        // ВАЖНО: если у нас уже включена демонстрация, добавляем трек
+        if (screenStream) {
+            pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+        }
     }
 
     if (signal.type === 'offer') {
@@ -430,6 +431,10 @@ socket.on('signal', async (data) => {
 async function createOfferForUser(userId, userName, isMuted) {
     const pc = createPeerConnection(userId, userName, isMuted);
     localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    // Если мы транслируем экран, новый участник должен получить и его тоже
+    if (screenStream) {
+        pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+    }
     
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -452,7 +457,6 @@ function createPeerConnection(userId, userName, isMuted) {
     };
 
     pc.ontrack = (event) => {
-        // Берем текущий поток (если видео добавляется, event.streams[0] обновляется)
         const stream = event.streams[0];
         attachStreamToCell(userId, stream);
         if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
