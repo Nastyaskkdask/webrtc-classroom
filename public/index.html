@@ -36,7 +36,6 @@
             position: relative; cursor: pointer; transition: all 0.2s; border: 2px solid transparent; 
             overflow: hidden; aspect-ratio: 16/9; box-shadow: 0 8px 25px rgba(0,0,0,0.4); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
         }
-        .user-cell:hover { transform: translateY(-2px); }
         .user-cell.active { border-color: var(--accent); }
         .user-cell.speaking { border-color: var(--green); box-shadow: 0 0 20px rgba(48, 209, 88, 0.3); }
         
@@ -44,39 +43,44 @@
         .video-container video { width: 100%; height: 100%; object-fit: contain; display: none; }
         .video-container video.active { display: block; }
         
+        /* Кнопка "Смотреть трансляцию" */
+        .watch-stream-btn {
+            display: none; position: absolute; z-index: 5; padding: 10px 20px;
+            background: var(--accent); color: white; border: none; border-radius: 20px;
+            font-weight: 600; cursor: pointer; box-shadow: 0 4px 15px rgba(10, 132, 255, 0.5); transition: transform 0.2s;
+        }
+        .watch-stream-btn:hover { transform: scale(1.05); }
+        .watch-stream-btn.visible { display: block; }
+
         /* Аватарка по центру */
         .user-avatar { width: 80px; height: 80px; background: linear-gradient(135deg, #0a84ff, #5e5ce6); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: bold; color: white; position: absolute; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
         
-        /* Инфо-бар снизу плитки (где живут имя и ползунок) */
+        /* Инфо-бар снизу плитки */
         .user-info-bar { padding: 12px 15px; background: rgba(28, 28, 30, 0.8); display: flex; align-items: center; justify-content: space-between; z-index: 2; position: relative; height: 50px;}
-        
-        .user-name-wrapper { display: flex; align-items: center; transition: transform 0.3s ease; width: 100%; }
-        .user-cell.active .user-name-wrapper { transform: translateX(-60px); } /* Сдвигаем имя влево */
-        
         .user-name { font-size: 0.95rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 
-        /* Ползунок громкости (iPhone style) */
-        .volume-control { 
-            position: absolute; right: 15px; top: 50%; transform: translateY(-50%);
-            width: 0; opacity: 0; transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-            display: flex; align-items: center; overflow: hidden;
+        /* Вертикальный ползунок громкости (как на фото 2) */
+        .volume-control-v { 
+            position: absolute; right: 15px; top: 15px; bottom: 15px; /* На всю высоту видео */
+            width: 30px; opacity: 0; pointer-events: none; transition: opacity 0.3s;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 10;
         }
         
-        .user-cell.active .volume-control { width: 120px; opacity: 1; }
+        .user-cell.active .volume-control-v { opacity: 1; pointer-events: auto; }
         
-        .volume-control input { 
-            width: 100%; height: 6px; cursor: pointer; 
-            -webkit-appearance: none; background: rgba(255,255,255,0.2); border-radius: 3px; outline: none; 
+        /* Сам инпут (поворачиваем на -90 градусов, чтобы был вертикальным) */
+        .volume-control-v input { 
+            -webkit-appearance: none; width: 150px; height: 6px; 
+            background: rgba(255,255,255,0.3); border-radius: 3px; outline: none;
+            transform: rotate(-90deg); /* Поворот */
+            cursor: pointer;
         }
-        /* Красивая синяя кнопка ползунка */
-        .volume-control input::-webkit-slider-thumb { 
-            -webkit-appearance: none; appearance: none; 
-            width: 16px; height: 16px; background: var(--accent); border-radius: 50%; 
+        .volume-control-v input::-webkit-slider-thumb { 
+            -webkit-appearance: none; width: 16px; height: 16px; background: white; border-radius: 50%; 
             cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5);
         }
-        
-        .volume-control.muted input::-webkit-slider-thumb { background: var(--red); }
-        .volume-control.muted input { background: rgba(255,69,58,0.3); }
+        .volume-control-v.muted input::-webkit-slider-thumb { background: var(--red); }
 
         /* Иконки */
         .icon { width: 20px; height: 20px; fill: currentColor; }
@@ -103,7 +107,6 @@
         .btn-primary { background: var(--accent); }
         .btn-danger { background: var(--red); }
         .btn-secondary { background: rgba(255, 255, 255, 0.15); }
-        .btn-secondary:hover { background: rgba(255, 255, 255, 0.25); }
 
         /* Чат */
         #chat-panel { width: 320px; background: rgba(28, 28, 30, 0.95); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); display: flex; flex-direction: column; border-left: 1px solid rgba(255,255,255,0.1); transition: right 0.3s ease; position: absolute; right: -320px; top: 0; bottom: 0; z-index: 100; box-shadow: -5px 0 25px rgba(0,0,0,0.3); }
@@ -165,7 +168,6 @@
 
         <div id="grid"></div>
 
-        <!-- Парящая панель управления -->
         <div id="controls">
             <button class="btn-icon btn-danger" id="micBtn" disabled title="Микрофон"></button>
             <button class="btn-icon btn-secondary" id="screenBtn" disabled title="Экран"></button>

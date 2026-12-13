@@ -8,6 +8,8 @@ let myName = '';
 let audioContext;
 const analysers = {}; 
 const userInfo = {}; 
+// Храним состояние "пользователь смотрит трансляцию" (для каждого ID)
+const watchingState = {}; 
 
 let mediaRecorder;
 let recordedChunks = [];
@@ -98,6 +100,7 @@ async function startConference(id) {
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
         userInfo['my-audio'] = { name: myName, isMuted: true };
+        watchingState['my-audio'] = true; // Себя мы "смотрим" всегда
         createUserCell('my-audio', myName, true, localStream, true);
         updateMicBtn(false); 
 
@@ -177,6 +180,7 @@ screenBtn.onclick = async () => {
         screenStream = null;
         screenBtn.className = 'btn-icon btn-secondary';
         
+        // Возвращаем микрофон
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) {
             audioTrack.enabled = true;
@@ -186,6 +190,7 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', false);
         }
 
+        // Убираем видео у всех
         for (const userId in peers) {
             const senders = peers[userId].getSenders();
             const videoSender = senders.find(s => s.track && s.track.kind === 'video');
@@ -198,7 +203,10 @@ screenBtn.onclick = async () => {
         }
         
         const myVideo = document.querySelector('#cell-my-audio video');
+        const myWatchBtn = document.querySelector('#cell-my-audio .watch-stream-btn');
         if (myVideo) { myVideo.srcObject = null; myVideo.classList.remove('active'); document.querySelector('#cell-my-audio .user-avatar').style.display = 'flex'; }
+        if (myWatchBtn) myWatchBtn.classList.remove('visible');
+        
         return;
     }
 
@@ -227,6 +235,7 @@ screenBtn.onclick = async () => {
             socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
         }
         
+        // Себе включаем видео сразу
         const myVideo = document.querySelector('#cell-my-audio video');
         if (myVideo) {
             myVideo.srcObject = screenStream;
@@ -306,6 +315,20 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         videoEl.autoplay = true;
         videoEl.playsInline = true;
         if (isMe) videoEl.muted = true;
+        videoEl.id = `video-${id}`;
+        
+        // Кнопка "Смотреть трансляцию"
+        const watchBtn = document.createElement('button');
+        watchBtn.className = 'watch-stream-btn';
+        watchBtn.textContent = 'Смотреть трансляцию';
+        watchBtn.onclick = (e) => {
+            e.stopPropagation(); // Чтобы не срабатывал клик по плитке
+            watchingState[id] = true;
+            watchBtn.classList.remove('visible');
+            videoEl.classList.add('active');
+            avatar.style.display = 'none';
+            // Т.к. поток уже привязан через srcObject, видео просто начнет отображаться
+        };
         
         const avatar = document.createElement('div');
         avatar.className = 'user-avatar';
@@ -313,196 +336,29 @@ function createUserCell(id, name, isMe, stream, isMuted) {
         
         videoContainer.appendChild(videoEl);
         videoContainer.appendChild(avatar);
+        videoContainer.appendChild(watchBtn);
         
         const infoBar = document.createElement('div');
         infoBar.className = 'user-info-bar';
-        
-        // Обертка для имени, чтобы она сдвигалась
-        const nameWrapper = document.createElement('div');
-        nameWrapper.className = 'user-name-wrapper';
         
         const nameEl = document.createElement('div');
         nameEl.className = 'user-name';
         const iconSvg = isMuted ? icons.micOff : icons.micOn;
         const colorClass = isMuted ? 'icon-mic-off' : 'icon-mic-on';
         nameEl.innerHTML = (isMe ? name + ' (Вы)' : name) + `<span class="${colorClass}">${iconSvg}</span>`;
-        nameWrapper.appendChild(nameEl);
 
         const volControl = document.createElement('div');
-        volControl.className = 'volume-control' + (isMuted ? ' muted' : '');
+        volControl.className = 'volume-control-v' + (isMuted ? ' muted' : '');
         if (!isMe) {
             volControl.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1">';
         }
         
-        infoBar.appendChild(nameWrapper);
-        infoBar.appendChild(volControl);
+        infoBar.appendChild(nameEl);
         cell.appendChild(videoContainer);
         cell.appendChild(infoBar);
+        cell.appendChild(volControl);
         grid.appendChild(cell);
 
         const slider = volControl.querySelector('input');
         if (slider) {
-            slider.oninput = (e) => {
-                videoEl.volume = e.target.value;
-                if (e.target.value == 0) volControl.classList.add('muted');
-                else volControl.classList.remove('muted');
-            };
-        }
-        
-        cell.onclick = (e) => {
-            if(e.target.tagName !== 'INPUT' && !isMe) {
-                document.querySelectorAll('.user-cell').forEach(c => c.classList.remove('active'));
-                cell.classList.add('active');
-                e.stopPropagation();
-            }
-        };
-    }
-}
-
-// Вспомогательная функция для привязки потока
-function attachStreamToCell(id, stream) {
-    const cell = document.getElementById('cell-' + id);
-    if (!cell) return;
-    
-    const videoEl = cell.querySelector('video');
-    const avatar = cell.querySelector('.user-avatar');
-    
-    videoEl.srcObject = stream;
-    
-    // Проверяем наличие видеотрека
-    const hasVideo = stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live';
-    if (hasVideo) {
-        videoEl.classList.add('active');
-        avatar.style.display = 'none';
-    } else {
-        videoEl.classList.remove('active');
-        avatar.style.display = 'flex';
-    }
-
-    setupAudioAnalyser(id, stream);
-}
-
-socket.on('room-users', (data) => {
-    const users = data.users;
-    for (const [id, info] of Object.entries(users)) {
-        if (id !== socket.id) {
-            userInfo[id] = { name: info.name, isMuted: info.isMuted };
-            createUserCell(id, info.name, false, null, info.isMuted);
-            createOfferForUser(id, info.name, info.isMuted);
-        }
-    }
-});
-
-socket.on('user-joined', (data) => {
-    userInfo[data.id] = { name: data.name, isMuted: data.isMuted };
-    createUserCell(data.id, data.name, false, null, data.isMuted);
-    
-    // Если у нас включен экран, нам нужно отправить его новому пользователю
-    if (screenStream) {
-        // Он пришлет нам Offer, мы в обработчике signal создадим PeerConnection и добавим трек.
-    }
-});
-
-socket.on('user-muted', ({ id, isMuted }) => {
-    if(userInfo[id]) userInfo[id].isMuted = isMuted;
-    updateUserIcon(id, isMuted);
-});
-
-socket.on('signal', async (data) => {
-    const { sender, signal, senderName } = data;
-    let pc = peers[sender];
-
-    if (!pc) {
-        pc = createPeerConnection(sender, senderName || 'Участник', false);
-        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-        
-        // Если у нас уже включена демонстрация, добавляем её в соединение
-        if (screenStream) {
-            pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
-        }
-    }
-
-    if (signal.type === 'offer') {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        socket.emit('signal', { target: sender, signal: { type: 'answer', sdp: pc.localDescription } });
-    } else if (signal.type === 'answer') {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-    } else if (signal.candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-    }
-});
-
-async function createOfferForUser(userId, userName, isMuted) {
-    const pc = createPeerConnection(userId, userName, isMuted);
-    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-    
-    // Если у нас уже включена демонстрация, добавляем её в новый Offer
-    if (screenStream) {
-        pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
-    }
-    
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
-}
-
-function createPeerConnection(userId, userName, isMuted) {
-    const configuration = { 
-        iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-            { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
-        ] 
-    };
-    
-    const pc = new RTCPeerConnection(configuration);
-
-    pc.onicecandidate = (event) => {
-        if (event.candidate) socket.emit('signal', { target: userId, signal: { candidate: event.candidate } });
-    };
-
-    pc.ontrack = (event) => {
-        // Получаем актуальный поток
-        const stream = event.streams[0];
-        attachStreamToCell(userId, stream);
-        if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
-    };
-
-    peers[userId] = pc;
-    return pc;
-}
-
-socket.on('user-left', (userId) => {
-    const cell = document.getElementById('cell-' + userId);
-    if (cell) cell.remove();
-    if (peers[userId]) {
-        peers[userId].close();
-        delete peers[userId];
-    }
-    delete userInfo[userId];
-});
-
-function sendMessage() {
-    const text = chatInput.value.trim();
-    if (text) {
-        socket.emit('chat-message', { roomId: roomId, message: text, senderName: myName });
-        chatInput.value = '';
-        chatInput.focus();
-    }
-}
-
-sendBtn.onclick = sendMessage;
-
-socket.on('chat-message', (data) => {
-    const div = document.createElement('div');
-    div.className = 'message ' + (data.sender === socket.id ? 'my-msg' : 'other-msg');
-    if (data.sender !== socket.id) {
-        div.innerHTML = '<span class="msg-name">' + data.senderName + '</span>' + data.message;
-    } else {
-        div.textContent = data.message;
-    }
-    chatBox.appendChild(div);
-    chatBox.scrollTop = chatBox.scrollHeight;
-});
+            slider
