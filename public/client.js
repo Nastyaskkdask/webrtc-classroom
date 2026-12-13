@@ -4,7 +4,6 @@ let screenStream;
 let peers = {};
 let roomId = '';
 let myName = '';
-let roomStartTime = null; 
 
 let audioContext;
 const analysers = {}; 
@@ -42,7 +41,6 @@ const icons = {
     chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg>'
 };
 
-// Устанавливаем иконки на кнопки при загрузке
 micBtn.innerHTML = icons.micOff;
 screenBtn.innerHTML = icons.screen;
 recordBtn.innerHTML = icons.record;
@@ -54,7 +52,6 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// Обработка Enter в чате
 chatInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
         event.preventDefault();
@@ -82,15 +79,11 @@ async function startConference(id) {
     roomId = id;
     
     try {
-        // Запрашиваем и аудио, и ВИДЕО (для демонстрации экрана)
+        // Запрашиваем ТОЛЬКО аудио
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         
-        // Микрофон выключен, видео тоже
         const audioTrack = localStream.getAudioTracks()[0];
         if (audioTrack) audioTrack.enabled = false; 
-        
-        const videoTrack = localStream.getVideoTracks()[0];
-        if (videoTrack) videoTrack.enabled = false;
 
         joinScreen.classList.add('hidden');
         mainApp.classList.remove('hidden');
@@ -109,8 +102,6 @@ async function startConference(id) {
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
         userInfo['my-audio'] = { name: myName, isMuted: true };
-        
-        // Создаем плитку для себя
         createUserCell('my-audio', myName, true, localStream, true);
         updateMicBtn(false); 
 
@@ -119,7 +110,7 @@ async function startConference(id) {
 
     } catch (err) {
         console.error('Ошибка доступа к медиа:', err);
-        alert('Не удалось получить доступ к камере/микрофону. Разрешите доступ в браузере.');
+        alert('Не удалось получить доступ к микрофону. Разрешите доступ в браузере.');
     }
 }
 
@@ -201,18 +192,21 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', false);
         }
 
-        // Убираем видео у всех и пересоздаем Offer (только звук)
+        // Пересоздаем Offer
         for (const userId in peers) {
             const senders = peers[userId].getSenders();
             const videoSender = senders.find(s => s.track && s.track.kind === 'video');
             if (videoSender) await peers[userId].removeTrack(videoSender);
             
-            // Удаляем видео-элемент у себя и у других
             const videoEl = document.querySelector(`#cell-${userId} video`);
-            if(videoEl) { videoEl.srcObject = null; videoEl.classList.remove('active'); videoEl.parentElement.querySelector('.user-avatar').style.display = 'flex'; }
+            if(videoEl) { videoEl.srcObject = null; videoEl.classList.remove('active'); }
             
             createOfferForUser(userId, userInfo[userId].name, userInfo[userId].isMuted);
         }
+        
+        const myVideo = document.querySelector('#cell-my-audio video');
+        if (myVideo) { myVideo.srcObject = null; myVideo.classList.remove('active'); document.querySelector('#cell-my-audio .user-avatar').style.display = 'flex'; }
+        
         return;
     }
 
@@ -230,7 +224,7 @@ screenBtn.onclick = async () => {
             updateUserIcon('my-audio', true);
         }
 
-        screenStream.getVideoTracks()[0].onended = () => screenBtn.onclick(); // Если закрыли окно шаринга
+        screenStream.getVideoTracks()[0].onended = () => screenBtn.onclick();
 
         for (const userId in peers) {
             const pc = peers[userId];
@@ -242,7 +236,6 @@ screenBtn.onclick = async () => {
             socket.emit('signal', { target: userId, signal: { type: 'offer', sdp: pc.localDescription } });
         }
         
-        // Показываем видео у себя
         const myVideo = document.querySelector('#cell-my-audio video');
         if (myVideo) {
             myVideo.srcObject = screenStream;
@@ -264,8 +257,6 @@ recordBtn.onclick = () => {
         return;
     }
 
-    // Для записи берем canvas (видео) и смешиваем звуки
-    // Для простоты пишем свой микрофон + экран, если он есть
     const streamToRecord = new MediaStream();
     localStream.getAudioTracks().forEach(track => streamToRecord.addTrack(track));
     if (screenStream) screenStream.getVideoTracks().forEach(track => streamToRecord.addTrack(track));
@@ -312,7 +303,6 @@ leaveBtn.onclick = () => location.href = window.location.pathname;
 chatBtn.onclick = () => chatPanel.classList.toggle('closed');
 closeChatBtn.onclick = () => chatPanel.classList.add('closed');
 
-// Создание плитки
 function createUserCell(id, name, isMe, stream, isMuted) {
     let cell = document.getElementById('cell-' + id);
     if (!cell) {
@@ -375,7 +365,6 @@ function createUserCell(id, name, isMe, stream, isMuted) {
     }
 }
 
-// Привязка потока (звук и видео)
 function attachStreamToCell(id, stream) {
     const cell = document.getElementById('cell-' + id);
     if (!cell) return;
@@ -385,8 +374,7 @@ function attachStreamToCell(id, stream) {
     
     videoEl.srcObject = stream;
     
-    // Если в потоке есть видео - показываем его, иначе аватарку
-    if (stream.getVideoTracks().length > 0) {
+    if (stream.getVideoTracks().length > 0 && stream.getVideoTracks()[0].readyState === 'live') {
         videoEl.classList.add('active');
         avatar.style.display = 'none';
     } else {
@@ -398,7 +386,6 @@ function attachStreamToCell(id, stream) {
 }
 
 socket.on('room-users', (data) => {
-    roomStartTime = data.startTime;
     const users = data.users;
     for (const [id, info] of Object.entries(users)) {
         if (id !== socket.id) {
@@ -465,8 +452,9 @@ function createPeerConnection(userId, userName, isMuted) {
     };
 
     pc.ontrack = (event) => {
-        // event.streams[0] может меняться при добавлении видео, поэтому привязываем всегда
-        attachStreamToCell(userId, event.streams[0]);
+        // Берем текущий поток (если видео добавляется, event.streams[0] обновляется)
+        const stream = event.streams[0];
+        attachStreamToCell(userId, stream);
         if (userInfo[userId] && userInfo[userId].isMuted) updateUserIcon(userId, true);
     };
 
