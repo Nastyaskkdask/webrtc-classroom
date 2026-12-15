@@ -809,8 +809,12 @@ function saveFile(blob, name) {
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
-const fileStamp = (startedAt) => new Date(startedAt - new Date().getTimezoneOffset() * 60000)
-    .toISOString().slice(0, 16).replace(':', '-').replace('T', '_');
+// Дата для названия файла: ДД.ММ.ГГ
+const fileStamp = (startedAt) => {
+    const d = new Date(startedAt);
+    const two = (n) => String(n).padStart(2, '0');
+    return `${two(d.getDate())}.${two(d.getMonth() + 1)}.${two(d.getFullYear() % 100)}`;
+};
 
 // Текстовый файл: кто, когда и что говорил
 function saveTranscript({ lines, startedAt }) {
@@ -821,7 +825,7 @@ function saveTranscript({ lines, startedAt }) {
     const body = rows.length ? rows : ['Речь не распознана.'];
     // \uFEFF в начале, чтобы Блокнот правильно открыл русский текст
     const content = '\uFEFF' + [...header, ...body].join('\r\n');
-    saveFile(new Blob([content], { type: 'text/plain;charset=utf-8' }), `record_${roomId}_${fileStamp(startedAt)}.txt`);
+    saveFile(new Blob([content], { type: 'text/plain;charset=utf-8' }), `Расшифровка конференции ${roomId} ${fileStamp(startedAt)}.txt`);
 }
 
 // --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
@@ -889,7 +893,7 @@ async function stopRecording() {
 
 function saveRecording({ recorder, chunks, startedAt }) {
     const type = recorder.mimeType || chunks[0]?.type || 'video/webm';
-    saveFile(new Blob(chunks, { type }), `record_${roomId}_${fileStamp(startedAt)}.${type.includes('mp4') ? 'mp4' : 'webm'}`);
+    saveFile(new Blob(chunks, { type }), `Запись конференции ${roomId} ${fileStamp(startedAt)}.${type.includes('mp4') ? 'mp4' : 'webm'}`);
 }
 
 // Все участники видят, что идёт запись
