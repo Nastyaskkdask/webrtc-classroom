@@ -65,7 +65,8 @@ function load() {
 }
 
 // Распознавание речи одного участника. onPhrase получает каждую готовую фразу
-function createSpeaker(onPhrase) {
+function createSpeaker(onPhrase, onPartial) {
+  let lastPartial = '';
   let stream = recognizer.createStream();
   let startedAt = null;
 
@@ -76,10 +77,15 @@ function createSpeaker(onPhrase) {
 
   const finish = (text) => {
     if (text) {
-      const phrase = text.toLowerCase();
-      onPhrase(phrase[0].toUpperCase() + phrase.slice(1), startedAt);
+      onPhrase(cap(text), startedAt);
     }
     startedAt = null;
+    lastPartial = '';
+  };
+
+  const cap = (text) => {
+    const phrase = text.toLowerCase();
+    return phrase[0].toUpperCase() + phrase.slice(1);
   };
 
   return {
@@ -90,6 +96,10 @@ function createSpeaker(onPhrase) {
       stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
       const text = decode();
       if (text) startedAt ||= new Date();
+      if (text && text !== lastPartial && onPartial && !recognizer.isEndpoint(stream)) {
+        lastPartial = text;
+        onPartial(cap(text));
+      }
       if (recognizer.isEndpoint(stream)) {
         finish(text);
         recognizer.reset(stream);
