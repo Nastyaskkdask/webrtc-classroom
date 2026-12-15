@@ -23,13 +23,12 @@
         .leave-top-btn { background: rgba(255, 69, 58, 0.9); color: white; border: none; padding: 8px 15px; border-radius: 8px; cursor: pointer; font-weight: 600; transition: 0.2s; backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); box-shadow: 0 4px 15px rgba(0,0,0,0.3); pointer-events: auto; }
         .leave-top-btn:hover { background: var(--red); }
 
-        /* Сетка участников: размеры плиток считает client.js (как в Discord) */
+        /* Участники: без прокрутки, размеры и страницы считает client.js */
         #grid {
-            flex: 1; min-height: 0; padding: 10px 20px; gap: 12px;
-            display: flex; flex-wrap: wrap; justify-content: center; align-content: center;
-            overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
+            flex: 1; min-height: 0; position: relative; overflow: hidden;
+            display: grid; justify-content: center; align-content: center; justify-items: center;
+            grid-auto-rows: max-content; row-gap: 12px;
         }
-        #grid.overflowing { align-content: flex-start; }
 
         /* Плитка участника. container-type позволяет масштабировать всё внутри вместе с ней */
         .user-cell {
@@ -84,9 +83,16 @@
         .volume-control-v input::-webkit-slider-thumb { -webkit-appearance: none; width: 1px; height: 20px; opacity: 0; }
         .volume-control-v input::-moz-range-thumb { width: 1px; height: 20px; opacity: 0; border: none; }
 
-        /* Режим просмотра: трансляция сверху, под ней маленькие плитки по 3 в ряд */
-        #grid.has-stage { display: grid; grid-template-columns: 1fr repeat(3, var(--tile-w)) 1fr; grid-auto-rows: max-content; align-content: start; column-gap: 8px; row-gap: 8px; }
-        #grid.has-stage .user-cell.streaming { grid-column: 1 / -1; width: 100%; height: var(--stage-h); cursor: default; }
+        /* Режим просмотра: трансляция сверху, под ней ряд маленьких плиток */
+        #grid.has-stage { justify-content: stretch; align-content: start; column-gap: 8px; row-gap: 8px; padding: 8px 0; }
+        #grid.has-stage .user-cell.streaming { grid-column: 1 / -1; width: calc(100% - 24px); height: var(--stage-h); cursor: default; }
+
+        /* Стрелки перелистывания */
+        .user-cell.off-page { display: none; }
+        .page-btn { position: absolute; z-index: 20; width: 36px; height: 36px; transform: translateY(-50%); border: none; border-radius: 50%; background: rgba(72,72,74,0.95); color: white; font-size: 24px; line-height: 1; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,0.5); }
+        .page-btn:disabled { opacity: 0.3; cursor: default; }
+        .link-mark { display: none; position: absolute; bottom: 6px; left: 6px; z-index: 8; padding: 2px 6px; border-radius: 6px; background: var(--red); font-size: 0.65rem; font-weight: 700; }
+        .user-cell.no-link .link-mark { display: block; }
 
         /* Новые сообщения и значок записи */
         #chatBtn { position: relative; }
@@ -96,16 +102,16 @@
         .user-cell.recording .rec-mark { display: block; }
 
         /* Полный экран: слева плашки участников, справа трансляция */
-        #grid.fs { --side: clamp(130px, 15vw, 240px); display: flex; flex-direction: column; flex-wrap: nowrap; justify-content: flex-start; align-items: flex-start; gap: 8px; padding: 8px !important; overflow-x: hidden; overflow-y: auto; background: #111113; }
-        #grid.fs .user-cell:not(.streaming) { width: var(--side); height: calc(var(--side) * 0.62); }
-        #grid.fs .user-cell.streaming { position: fixed; top: 8px; right: 8px; bottom: 8px; left: calc(var(--side) + 16px); width: auto !important; height: auto !important; background: #000; }
+        #grid.fs { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 8px; padding: 8px; background: #111113; }
+        #grid.fs .user-cell:not(.streaming) { width: var(--side); height: var(--side-h); }
+        #grid.fs .user-cell.streaming { position: fixed; top: 8px; right: 8px; bottom: 8px; left: calc(var(--side) + 16px); width: auto; height: auto; background: #000; }
         #grid.fs .user-cell.streaming .volume-control-v { display: none; }
         #grid.pseudo-fullscreen { position: fixed; inset: 0; z-index: 2000; }
 
         /* Вертикальный телефон: плашки снизу, чтобы трансляция не стала слишком узкой */
         @media (orientation: portrait) {
-            #grid.fs { --side: 120px; flex-direction: row; align-items: flex-end; overflow-x: auto; overflow-y: hidden; padding-bottom: calc(8px + env(safe-area-inset-bottom)) !important; }
-            #grid.fs .user-cell.streaming { top: calc(8px + env(safe-area-inset-top)); left: 8px; bottom: calc(var(--side) * 0.62 + 16px + env(safe-area-inset-bottom)); }
+            #grid.fs { flex-direction: row; align-items: flex-end; justify-content: center; }
+            #grid.fs .user-cell.streaming { top: calc(8px + env(safe-area-inset-top)); left: 8px; bottom: calc(var(--side-h) + 16px); }
         }
 
         /* Иконки */
@@ -152,7 +158,7 @@
 
         /* Мобильная адаптация */
         @media (max-width: 768px) {
-            #grid { padding: 6px 10px; gap: 8px; }
+            #grid { row-gap: 8px; }
             header { padding: 10px; }
             #controls { padding: 8px 15px; gap: 10px; margin-bottom: calc(10px + env(safe-area-inset-bottom)); }
             .btn-icon { width: 45px; height: 45px; }

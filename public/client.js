@@ -138,6 +138,8 @@ function createPeer(id, isOfferer) {
     };
     pc.ontrack = ({ track }) => attachTrack(id, track);
     pc.onconnectionstatechange = () => {
+        // Иначе чёрную плитку не отличить от проблем с сетью
+        users.get(id)?.cell.classList.toggle('no-link', ['failed', 'disconnected'].includes(pc.connectionState));
         if (pc.connectionState === 'failed' && isOfferer) {
             enqueue(peer, () => sendOffer(id, { iceRestart: true }));
         }
@@ -255,6 +257,7 @@ function addUser(id, info) {
     closeBtn.textContent = '✕ Закрыть трансляцию';
 
     el('div', 'rec-mark', container).textContent = '● ЗАПИСЬ';
+    el('div', 'link-mark', container).textContent = 'Нет соединения';
     cell.classList.toggle('recording', Boolean(info.isRecording));
 
     const infoBar = el('div', 'user-info-bar', cell);
@@ -275,7 +278,6 @@ function addUser(id, info) {
             other.watching = false;
             renderVideo(otherId);
         });
-        grid.scrollTo({ top: 0, behavior: 'smooth' });
     };
     closeBtn.onclick = (e) => {
         e.stopPropagation();
@@ -374,67 +376,137 @@ function renderVideo(id) {
 // С трансляцией: она крупно сверху, остальные маленькими плитками по 3 в ряд.
 const phoneScreen = window.matchMedia('(max-width: 768px)');
 
+// Прокрутки нет: участники показываются страницами, листаются стрелками
+let page = 0;
+
+const prevBtn = el('button', 'page-btn hidden', grid);
+const nextBtn = el('button', 'page-btn hidden', grid);
+prevBtn.textContent = '‹';
+nextBtn.textContent = '›';
+prevBtn.title = 'Предыдущие участники';
+nextBtn.title = 'Следующие участники';
+prevBtn.onclick = (e) => { e.stopPropagation(); page--; updateLayout(); };
+nextBtn.onclick = (e) => { e.stopPropagation(); page++; updateLayout(); };
+
+// Оставляет на экране только плитки текущей страницы
+function takePage(ids, perPage) {
+    const pages = Math.max(1, Math.ceil(ids.length / perPage));
+    page = Math.min(Math.max(page, 0), pages - 1);
+    const visible = ids.slice(page * perPage, (page + 1) * perPage);
+    ids.forEach((id) => users.get(id).cell.classList.toggle('off-page', !visible.includes(id)));
+    [prevBtn, nextBtn].forEach((button) => button.classList.toggle('hidden', pages === 1));
+    prevBtn.disabled = page === 0;
+    nextBtn.disabled = page === pages - 1;
+    return { visible: visible.map((id) => users.get(id).cell), pages };
+}
+
+function placeArrows(left, right, top) {
+    Object.assign(prevBtn.style, { left: `${left}px`, top: `${top}px` });
+    Object.assign(nextBtn.style, { left: `${right}px`, top: `${top}px` });
+}
+
 function updateLayout() {
-    if (!grid.offsetWidth) return;
+    const W = grid.clientWidth, H = grid.clientHeight;
+    if (!W || !H) return;
     const phone = phoneScreen.matches;
-    const padX = phone ? 10 : 20;
-    const padY = phone ? 6 : 10;
     const gap = phone ? 8 : 12;
-    const width = grid.offsetWidth - padX * 2 - (phone ? 0 : 10); // запас на полосу прокрутки
-    const height = grid.offsetHeight - padY * 2;
-    const count = users.size;
+    const arrow = 36; // ширина стрелки
     const stage = grid.querySelector('.user-cell.streaming');
     grid.classList.toggle('has-stage', Boolean(stage));
+    grid.style.paddingBottom = '';
 
-    let tileW, tileH;
+    const ids = orderedIds().filter((id) => users.get(id).cell !== stage);
     if (stage) {
-        tileW = Math.floor(Math.min((width - 32) / 3, phone ? 200 : 180));
-        tileH = Math.floor(tileW * (phone ? 0.75 : 0.62));
-        const free = count > 1 ? height - tileH - 8 : height;
-        const stageH = phone ? Math.min(free, width * 0.8) : free;
-        grid.style.setProperty('--stage-h', `${Math.max(180, Math.floor(stageH))}px`);
-        grid.style.paddingInline = `${padX}px`;
-
-        // Плитки под трансляцией: по 3, неполный ряд из одной плитки по центру
-        const others = orderedIds().map((id) => users.get(id).cell).filter((c) => c !== stage);
-        stage.style.order = '-1';
-        stage.style.gridColumn = '';
-        others.forEach((cell, i) => {
-            cell.style.order = i;
-            const aloneInRow = i === others.length - 1 && i % 3 === 0;
-            cell.style.gridColumn = aloneInRow ? '3' : String(2 + i % 3);
-        });
-        grid.classList.remove('overflowing');
-    } else {
-        orderedIds().forEach((id, i) => {
-            users.get(id).cell.style.gridColumn = '';
-            users.get(id).cell.style.order = i;
-        });
-        const maxCols = phone ? 2 : 4;
-        const maxW = phone ? width : 440;
-        const minW = phone ? 150 : 220;
-        let best = { w: 0, cols: 1, ratio: 9 / 16 };
-        for (let cols = 1; cols <= Math.min(maxCols, count); cols++) {
-            const rows = Math.ceil(count / cols);
-            const ratio = phone && cols > 1 ? 0.75 : 9 / 16;
-            const w = Math.min(maxW, (width - gap * (cols - 1)) / cols, (height - gap * (rows - 1)) / rows / ratio);
-            if (w > best.w) best = { w, cols, ratio };
-        }
-        // Все не помещаются: оставляем читаемый размер и включаем прокрутку
-        if (best.w < minW) {
-            const cols = Math.max(1, Math.min(maxCols, count, Math.floor((width + gap) / (minW + gap))));
-            best = { w: Math.min(maxW, (width - gap * (cols - 1)) / cols), cols, ratio: phone && cols > 1 ? 0.75 : 9 / 16 };
-        }
-        tileW = Math.floor(best.w);
-        tileH = Math.floor(tileW * best.ratio);
-        const rows = Math.ceil(count / best.cols);
-        grid.classList.toggle('overflowing', rows * tileH + (rows - 1) * gap > height);
-        // Боковые отступы не дают уместить в ряд больше плиток, чем рассчитано
-        const spare = width - best.cols * tileW - (best.cols - 1) * gap;
-        grid.style.paddingInline = `${padX + Math.max(0, Math.floor(spare / 2))}px`;
+        stage.classList.remove('off-page');
+        Object.assign(stage.style, { order: -1, gridColumn: '' });
     }
+
+    if (isFullscreen()) layoutFullscreen(ids, W, H, arrow);
+    else if (stage) layoutStage(ids, W, H, phone, gap, arrow);
+    else layoutTiles(ids, W, H, phone, gap, arrow);
+}
+
+// Без трансляции: до 4 плиток на странице, по центру
+function layoutTiles(ids, W, H, phone, gap, arrow) {
+    const perPage = 4;
+    const paged = ids.length > perPage;
+    const width = W - (phone ? 16 : paged ? (arrow + 6) * 2 : 40);
+    const height = H - (phone ? 12 : 20) - (phone && paged ? arrow + 10 : 0);
+    const { visible } = takePage(ids, perPage);
+    // Размер считаем по полной странице, чтобы плитки не прыгали при листании
+    const count = Math.min(ids.length, perPage);
+
+    let best = { w: 0, cols: 1, ratio: 9 / 16 };
+    const minCols = phone && count > 2 ? 2 : 1;
+    const maxCols = phone ? minCols : Math.min(count, 4);
+    for (let cols = minCols; cols <= maxCols; cols++) {
+        const rows = Math.ceil(count / cols);
+        const ratio = phone && cols > 1 ? 0.75 : 9 / 16;
+        const w = Math.floor(Math.min(phone ? width : 560, (width - gap * (cols - 1)) / cols, (height - gap * (rows - 1)) / rows / ratio));
+        if (w > best.w) best = { w, cols, ratio };
+    }
+
+    // Каждая плитка занимает две колонки: так неполный ряд встаёт по центру
+    grid.style.gridTemplateColumns = `repeat(${best.cols * 2}, ${(best.w + gap) / 2}px)`;
+    const inLastRow = visible.length % best.cols;
+    visible.forEach((cell, i) => {
+        const firstOfShortRow = inLastRow && i === visible.length - inLastRow;
+        cell.style.order = i;
+        cell.style.gridColumn = firstOfShortRow ? `${best.cols - inLastRow + 1} / span 2` : 'span 2';
+    });
+    grid.style.setProperty('--tile-w', `${best.w}px`);
+    grid.style.setProperty('--tile-h', `${Math.floor(best.w * best.ratio)}px`);
+    // Пока есть стрелки снизу, поднимаем плитки, чтобы они не пересекались
+    grid.style.paddingBottom = phone && paged ? `${arrow + 10}px` : '';
+    if (phone) placeArrows(W / 2 - arrow - 8, W / 2 + 8, H - arrow / 2 - 4);
+    else placeArrows(4, W - arrow - 4, H / 2);
+}
+
+// Смотрим трансляцию: она сверху, под ней один ряд маленьких плиток
+function layoutStage(ids, W, H, phone, gap, arrow) {
+    const perPage = phone ? 3 : 4;
+    const tileW = Math.floor(Math.min((W - (arrow + 6) * 2 - 8 * (perPage - 1)) / perPage, 200));
+    const tileH = Math.floor(tileW * (phone ? 0.75 : 0.62));
+    const { visible } = takePage(ids, perPage);
+    const free = H - 16 - (ids.length ? tileH + 8 : 0);
+    const stageH = Math.floor(Math.max(100, phone ? Math.min(free, W * 0.8) : free));
+
+    grid.style.gridTemplateColumns = `1fr ${visible.length ? `repeat(${visible.length}, ${tileW}px)` : ''} 1fr`;
+    visible.forEach((cell, i) => {
+        cell.style.order = i;
+        cell.style.gridColumn = String(i + 2);
+    });
+    grid.style.setProperty('--stage-h', `${stageH}px`);
     grid.style.setProperty('--tile-w', `${tileW}px`);
     grid.style.setProperty('--tile-h', `${tileH}px`);
+
+    const stripW = Math.min(ids.length, perPage) * (tileW + 8) - 8;
+    const top = visible.length ? visible[0].offsetTop + tileH / 2 : 0;
+    placeArrows((W - stripW) / 2 - arrow - 6, (W + stripW) / 2 + 6, top);
+}
+
+// Полный экран: плитки колонкой слева (на вертикальном телефоне рядом снизу)
+function layoutFullscreen(ids, W, H, arrow) {
+    const portrait = window.matchMedia('(orientation: portrait)').matches;
+    const perPage = portrait ? 3 : 4;
+    const paged = ids.length > perPage;
+    const side = portrait
+        ? Math.floor(Math.min((W - 16 - (paged ? (arrow + 6) * 2 : 0) - 16) / 3, 160))
+        : Math.floor(Math.min(Math.max(130, W * 0.15), 240));
+    const tileH = portrait
+        ? Math.floor(side * 0.62)
+        : Math.floor(Math.min(side * 0.62, (H - 16 - (paged ? arrow + 8 : 0) - 8 * (perPage - 1)) / perPage));
+    const { visible } = takePage(ids, perPage);
+    visible.forEach((cell, i) => {
+        cell.style.order = i;
+        cell.style.gridColumn = '';
+    });
+    grid.style.gridTemplateColumns = '';
+    grid.style.setProperty('--side', `${side}px`);
+    grid.style.setProperty('--side-h', `${tileH}px`);
+
+    if (portrait) placeArrows(4, W - arrow - 4, H - 8 - tileH / 2);
+    else placeArrows(8 + side / 2 - arrow - 4, 8 + side / 2 + 4, H - 8 - arrow / 2);
 }
 
 // Порядок плиток: тот, кто говорит, затем демонстрирующие, затем остальные.
@@ -485,8 +557,8 @@ async function toggleFullscreen() {
     if (isFullscreen()) return exitFullscreen();
 
     grid.classList.add('fs');
-    grid.scrollTo(0, 0);
     updateFullscreenButtons();
+    updateLayout();
     const request = grid.requestFullscreen || grid.webkitRequestFullscreen;
     try {
         if (!request) throw new Error('Fullscreen API недоступен');
