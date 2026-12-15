@@ -270,19 +270,25 @@ function addUser(id, info) {
 
     watchBtn.onclick = (e) => {
         e.stopPropagation();
-        user.watching = true;
-        renderVideo(id);
-        // Главной может быть только одна трансляция
-        users.forEach((other, otherId) => {
-            if (otherId === id || !other.watching) return;
-            other.watching = false;
-            renderVideo(otherId);
+        animateLayout(() => {
+            user.watching = true;
+            renderVideo(id);
+            // Главной может быть только одна трансляция
+            users.forEach((other, otherId) => {
+                if (otherId === id || !other.watching) return;
+                other.watching = false;
+                renderVideo(otherId);
+            });
         });
+        // Картинка проявляется после того, как плитка начала раскрываться
+        video.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-in' });
     };
     closeBtn.onclick = (e) => {
         e.stopPropagation();
-        user.watching = false;
-        renderVideo(id);
+        animateLayout(() => {
+            user.watching = false;
+            renderVideo(id);
+        });
     };
     fullscreenBtn.onclick = (e) => {
         e.stopPropagation();
@@ -311,6 +317,24 @@ function addUser(id, info) {
 
     setMuted(id, info.isMuted);
     renderVideo(id);
+}
+
+// Плитки плавно переезжают со старых мест на новые
+function animateLayout(change) {
+    const before = new Map([...users.values()].map((u) => [u.cell, u.cell.getBoundingClientRect()]));
+    change();
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    users.forEach(({ cell }) => {
+        const from = before.get(cell);
+        const to = cell.getBoundingClientRect();
+        if (!from || !to.width || !cell.animate) return;
+        const start = from.width
+            ? { transformOrigin: 'top left', transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})` }
+            : { transformOrigin: 'center', transform: 'scale(0.9)', opacity: 0 }; // плитки не было на экране
+        cell.animate([start, { transformOrigin: start.transformOrigin, transform: 'none', opacity: 1 }],
+            { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    });
 }
 
 function removeUser(id) {
@@ -381,8 +405,8 @@ let page = 0;
 
 const prevBtn = el('button', 'page-btn hidden', grid);
 const nextBtn = el('button', 'page-btn hidden', grid);
-prevBtn.textContent = '‹';
-nextBtn.textContent = '›';
+prevBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>';
+nextBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
 prevBtn.title = 'Предыдущие участники';
 nextBtn.title = 'Следующие участники';
 prevBtn.onclick = (e) => { e.stopPropagation(); page--; updateLayout(); };
@@ -459,7 +483,10 @@ function layoutTiles(ids, W, H, phone, gap, arrow) {
     // Пока есть стрелки снизу, поднимаем плитки, чтобы они не пересекались
     grid.style.paddingBottom = phone && paged ? `${arrow + 10}px` : '';
     if (phone) placeArrows(W / 2 - arrow - 8, W / 2 + 8, H - arrow / 2 - 4);
-    else placeArrows(4, W - arrow - 4, H / 2);
+    else {
+        const blockW = best.cols * best.w + (best.cols - 1) * gap;
+        placeArrows((W - blockW) / 2 - arrow - 12, (W + blockW) / 2 + 12, H / 2);
+    }
 }
 
 // Смотрим трансляцию: она сверху, под ней один ряд маленьких плиток
@@ -509,12 +536,12 @@ function layoutFullscreen(ids, W, H, arrow) {
     else placeArrows(8 + side / 2 - arrow - 4, 8 + side / 2 + 4, H - 8 - arrow / 2);
 }
 
-// Порядок плиток: тот, кто говорит, затем демонстрирующие, затем остальные.
+// Порядок плиток: ведущий трансляцию закреплён первым, затем тот, кто говорит, затем остальные.
 // Последний говоривший остаётся первым, пока не заговорит кто-то другой.
 let frontId = null;
 
 function orderedIds() {
-    const rank = (id) => id === frontId ? 0 : users.get(id).isSharing ? 1 : 2;
+    const rank = (id) => users.get(id).isSharing ? 0 : id === frontId ? 1 : 2;
     return [...users.keys()].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -628,8 +655,10 @@ function detectSpeaking() {
     });
 
     // Вперёд выходит новый говорящий, только если первый сейчас молчит
-    if (users.get(frontId)?.speaking) return;
-    const speaker = [...users.keys()].find((id) => users.get(id).speaking);
+    const front = users.get(frontId);
+    if (front?.speaking && !front.isSharing) return;
+    // Ведущий и так стоит первым, поэтому выбираем из остальных
+    const speaker = [...users.keys()].find((id) => users.get(id).speaking && !users.get(id).isSharing);
     if (speaker && speaker !== frontId) {
         frontId = speaker;
         updateLayout();
