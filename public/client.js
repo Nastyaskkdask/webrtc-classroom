@@ -216,6 +216,7 @@ socket.on('user-state', ({ id, isMuted, isSharing, isRecording }) => {
     if (isMuted !== undefined) setMuted(id, isMuted);
     if (isSharing !== undefined) setSharing(id, isSharing);
     if (isRecording !== undefined) {
+        if (isRecording && !user.isRecording) showToast(`${user.name} записывает конференцию: видео и текст разговора`);
         user.isRecording = isRecording;
         user.cell.classList.toggle('recording', isRecording);
     }
@@ -740,6 +741,89 @@ screenBtn.onclick = async () => {
     }
 };
 
+// --- РАСШИФРОВКА РЕЧИ ---
+// Пока кто-то записывает, каждый отправляет на сервер звук своего включённого микрофона.
+// AudioWorklet уменьшает частоту до 16 кГц и работает даже в свёрнутой вкладке.
+const PCM_WORKLET = `
+registerProcessor('pcm16', class extends AudioWorkletProcessor {
+    constructor() { super(); this.out = new Int16Array(3200); this.length = 0; this.sum = 0; this.count = 0; this.phase = 0; }
+    process(inputs) {
+        for (const sample of inputs[0][0] || []) {
+            this.sum += sample; this.count++;
+            if (++this.phase < sampleRate / 16000) continue;
+            this.phase -= sampleRate / 16000;
+            this.out[this.length++] = Math.max(-1, Math.min(1, this.sum / this.count)) * 32767;
+            this.sum = 0; this.count = 0;
+            if (this.length === this.out.length) { this.port.postMessage(this.out.buffer.slice(0)); this.length = 0; }
+        }
+        return true;
+    }
+});`;
+
+let speechNode = null;
+let workletReady = null;
+let wantSpeech = false;
+
+async function updateSpeechCapture() {
+    const source = users.get(MY_ID)?.source;
+    if (!source || !audioContext.audioWorklet) return;
+    workletReady ||= audioContext.audioWorklet.addModule(URL.createObjectURL(new Blob([PCM_WORKLET], { type: 'text/javascript' })));
+    await workletReady;
+
+    // Пока модуль грузился, состояние могло измениться
+    if (wantSpeech && !speechNode) {
+        speechNode = new AudioWorkletNode(audioContext, 'pcm16', { numberOfOutputs: 0 });
+        speechNode.port.onmessage = ({ data }) => {
+            const micOn = localStream.getAudioTracks()[0].enabled;
+            if (wantSpeech && micOn && socket.connected) socket.emit('audio-chunk', data);
+        };
+        source.connect(speechNode);
+    } else if (!wantSpeech && speechNode) {
+        source.disconnect(speechNode);
+        speechNode = null;
+    }
+}
+
+socket.on('transcribe', (on) => {
+    wantSpeech = on;
+    updateSpeechCapture().catch((e) => console.error('Расшифровка:', e));
+});
+
+socket.on('transcript-line', (line) => recording?.lines.push(line));
+socket.on('transcript-unavailable', () => showToast('Расшифровка речи сейчас недоступна, записывается только видео'));
+
+function showToast(text) {
+    chatToast.textContent = text;
+    chatToast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => chatToast.classList.add('hidden'), 5000);
+}
+
+function saveFile(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+const fileStamp = (startedAt) => new Date(startedAt - new Date().getTimezoneOffset() * 60000)
+    .toISOString().slice(0, 16).replace(':', '-').replace('T', '_');
+
+// Текстовый файл: кто, когда и что говорил
+function saveTranscript({ lines, startedAt }) {
+    const rows = [...lines]
+        .sort((a, b) => a.time - b.time)
+        .map(({ time, name, text }) => `[${new Date(time).toLocaleTimeString('ru-RU')}] ${name}: ${text}`);
+    const header = [`Расшифровка конференции ${roomId}`, `Начало записи: ${new Date(startedAt).toLocaleString('ru-RU')}`, ''];
+    const body = rows.length ? rows : ['Речь не распознана.'];
+    // \uFEFF в начале, чтобы Блокнот правильно открыл русский текст
+    const content = '\uFEFF' + [...header, ...body].join('\r\n');
+    saveFile(new Blob([content], { type: 'text/plain;charset=utf-8' }), `record_${roomId}_${fileStamp(startedAt)}.txt`);
+}
+
 // --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
 // Кадр повторяет интерфейс сайта (плашки, трансляция, порядок участников),
 // но без кнопок, чата и вкладок. Звук всех участников сводится в одну дорожку.
@@ -754,7 +838,7 @@ function startRecording() {
     try {
         audioContext.resume();
         const audio = audioContext.createMediaStreamDestination();
-        recording = { canvas, ctx: canvas.getContext('2d'), audio, videos: new Map(), chunks: [], startedAt: Date.now() };
+        recording = { canvas, ctx: canvas.getContext('2d'), audio, videos: new Map(), chunks: [], startedAt: Date.now(), lines: [] };
         users.forEach((user) => user.source?.connect(audio));
         drawRecording();
 
@@ -785,26 +869,27 @@ function startRecording() {
     }
 }
 
-function stopRecording() {
-    if (!recording) return;
-    const { recorder, audio } = recording;
+async function stopRecording() {
+    if (!recording || recording.stopping) return;
+    const current = recording;
+    current.stopping = true;
+    // Ждём последние фразы от сервера (не дольше 3 секунд)
+    if (socket.connected) {
+        await new Promise((resolve) => socket.timeout(3000).emit('transcript-finish', () => resolve()));
+    }
+    const { recorder, audio } = current;
     users.forEach((user) => { try { user.source?.disconnect(audio); } catch (e) { /* не был подключён */ } });
     recording = null;
     recorder.stop();
     setRecordingState(false);
+    // Небольшая пауза между двумя скачиваниями
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    saveTranscript(current);
 }
 
 function saveRecording({ recorder, chunks, startedAt }) {
     const type = recorder.mimeType || chunks[0]?.type || 'video/webm';
-    const date = new Date(startedAt - new Date().getTimezoneOffset() * 60000)
-        .toISOString().slice(0, 16).replace(':', '-').replace('T', '_');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(chunks, { type }));
-    a.download = `record_${roomId}_${date}.${type.includes('mp4') ? 'mp4' : 'webm'}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    saveFile(new Blob(chunks, { type }), `record_${roomId}_${fileStamp(startedAt)}.${type.includes('mp4') ? 'mp4' : 'webm'}`);
 }
 
 // Все участники видят, что идёт запись
@@ -966,9 +1051,9 @@ copyLinkBtn.onclick = () => {
     });
 };
 
-leaveBtn.onclick = () => {
+leaveBtn.onclick = async () => {
     const wasRecording = Boolean(recording);
-    stopRecording();
+    await stopRecording();
     // Даём браузеру начать скачивание, прежде чем уйти со страницы
     setTimeout(() => location.href = window.location.pathname, wasRecording ? 1500 : 0);
 };
