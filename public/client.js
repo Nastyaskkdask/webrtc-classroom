@@ -267,14 +267,14 @@ function addUser(id, info) {
 
     watchBtn.onclick = (e) => {
         e.stopPropagation();
+        user.watching = true;
+        renderVideo(id);
         // Главной может быть только одна трансляция
         users.forEach((other, otherId) => {
             if (otherId === id || !other.watching) return;
             other.watching = false;
             renderVideo(otherId);
         });
-        user.watching = true;
-        renderVideo(id);
         grid.scrollTo({ top: 0, behavior: 'smooth' });
     };
     closeBtn.onclick = (e) => {
@@ -284,10 +284,10 @@ function addUser(id, info) {
     };
     fullscreenBtn.onclick = (e) => {
         e.stopPropagation();
-        toggleFullscreen(cell);
+        toggleFullscreen();
     };
     container.ondblclick = () => {
-        if (cell.classList.contains('streaming')) toggleFullscreen(cell);
+        if (cell.classList.contains('streaming')) toggleFullscreen();
     };
 
     if (!isMe) {
@@ -314,10 +314,10 @@ function addUser(id, info) {
 function removeUser(id) {
     const user = users.get(id);
     if (user) {
-        if (fullscreenCell() === user.cell) exitFullscreen();
         user.source?.disconnect();
         user.cell.remove();
         users.delete(id);
+        exitFullscreenIfNoStream();
         updateLayout();
     }
     peers.get(id)?.pc.close();
@@ -356,13 +356,14 @@ function renderVideo(id) {
         if (video.srcObject !== stream) video.srcObject = stream;
         playMedia(video);
     } else {
-        if (fullscreenCell() === cell) exitFullscreen();
         video.srcObject = null;
     }
 
     video.classList.toggle('active', show);
     cell.classList.toggle('streaming', show);
     cell.classList.toggle('sharing', user.isSharing);
+    exitFullscreenIfNoStream();
+    if (isFullscreen()) updateFullscreenButtons();
     watchBtn.classList.toggle('visible', user.isSharing && !user.watching);
     avatar.style.display = user.isSharing ? 'none' : 'flex';
     updateLayout();
@@ -395,15 +396,20 @@ function updateLayout() {
         grid.style.paddingInline = `${padX}px`;
 
         // Плитки под трансляцией: по 3, неполный ряд из одной плитки по центру
-        const others = [...grid.children].filter((c) => c !== stage)
-            .sort((a, b) => b.classList.contains('sharing') - a.classList.contains('sharing'));
+        const others = orderedIds().map((id) => users.get(id).cell).filter((c) => c !== stage);
+        stage.style.order = '-1';
+        stage.style.gridColumn = '';
         others.forEach((cell, i) => {
+            cell.style.order = i;
             const aloneInRow = i === others.length - 1 && i % 3 === 0;
             cell.style.gridColumn = aloneInRow ? '3' : String(2 + i % 3);
         });
         grid.classList.remove('overflowing');
     } else {
-        [...grid.children].forEach((cell) => cell.style.gridColumn = '');
+        orderedIds().forEach((id, i) => {
+            users.get(id).cell.style.gridColumn = '';
+            users.get(id).cell.style.order = i;
+        });
         const maxCols = phone ? 2 : 4;
         const maxW = phone ? width : 440;
         const minW = phone ? 150 : 220;
@@ -429,6 +435,15 @@ function updateLayout() {
     }
     grid.style.setProperty('--tile-w', `${tileW}px`);
     grid.style.setProperty('--tile-h', `${tileH}px`);
+}
+
+// Порядок плиток: тот, кто говорит, затем демонстрирующие, затем остальные.
+// Последний говоривший остаётся первым, пока не заговорит кто-то другой.
+let frontId = null;
+
+function orderedIds() {
+    const rank = (id) => id === frontId ? 0 : users.get(id).isSharing ? 1 : 2;
+    return [...users.keys()].sort((a, b) => rank(a) - rank(b));
 }
 
 // Пересчёт при повороте телефона, изменении окна и открытии чата
@@ -461,45 +476,56 @@ document.addEventListener('click', (e) => {
 });
 
 // --- ПОЛНОЭКРАННЫЙ РЕЖИМ ---
-// Разворачиваем всю плитку. Где браузер этого не умеет (iPhone) или запрещает,
-// растягиваем её на окно средствами CSS.
+// Разворачиваем всю область участников: трансляция крупно, плашки сбоку, поэтому
+// видно, кто говорит. Где браузер этого не умеет (iPhone), растягиваем на окно.
 const nativeFullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
-const fullscreenCell = () => nativeFullscreenElement() || document.querySelector('.user-cell.pseudo-fullscreen');
+const isFullscreen = () => grid.classList.contains('fs');
 
-async function toggleFullscreen(cell) {
-    if (fullscreenCell() === cell) return exitFullscreen();
+async function toggleFullscreen() {
+    if (isFullscreen()) return exitFullscreen();
 
-    const request = cell.requestFullscreen || cell.webkitRequestFullscreen;
+    grid.classList.add('fs');
+    grid.scrollTo(0, 0);
+    updateFullscreenButtons();
+    const request = grid.requestFullscreen || grid.webkitRequestFullscreen;
     try {
         if (!request) throw new Error('Fullscreen API недоступен');
-        await request.call(cell);
+        await request.call(grid);
     } catch (e) {
-        cell.classList.add('pseudo-fullscreen');
+        grid.classList.add('pseudo-fullscreen');
     }
-    updateFullscreenButtons();
 }
 
 function exitFullscreen() {
-    document.querySelector('.user-cell.pseudo-fullscreen')?.classList.remove('pseudo-fullscreen');
+    grid.classList.remove('fs', 'pseudo-fullscreen');
     if (nativeFullscreenElement()) {
         (document.exitFullscreen || document.webkitExitFullscreen).call(document);
     }
     updateFullscreenButtons();
+    updateLayout();
+}
+
+// Если смотреть больше нечего, выходим из полноэкранного режима
+function exitFullscreenIfNoStream() {
+    if (isFullscreen() && !grid.querySelector('.user-cell.streaming')) exitFullscreen();
 }
 
 function updateFullscreenButtons() {
-    const current = fullscreenCell();
     users.forEach(({ cell }) => {
         const button = cell.querySelector('.fullscreen-btn');
-        button.innerHTML = cell === current ? icons.fullscreenExit : icons.fullscreen;
-        button.title = cell === current ? 'Выйти из полноэкранного режима' : 'На весь экран';
+        button.innerHTML = isFullscreen() ? icons.fullscreenExit : icons.fullscreen;
+        button.title = isFullscreen() ? 'Выйти из полноэкранного режима' : 'На весь экран';
     });
 }
 
-document.addEventListener('fullscreenchange', updateFullscreenButtons);
-document.addEventListener('webkitfullscreenchange', updateFullscreenButtons);
+// Выход по Esc или системной кнопкой
+function onFullscreenChange() {
+    if (!nativeFullscreenElement() && isFullscreen() && !grid.classList.contains('pseudo-fullscreen')) exitFullscreen();
+}
+document.addEventListener('fullscreenchange', onFullscreenChange);
+document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && document.querySelector('.pseudo-fullscreen')) exitFullscreen();
+    if (e.key === 'Escape' && grid.classList.contains('pseudo-fullscreen')) exitFullscreen();
 });
 
 // --- ИНДИКАТОР РЕЧИ (один таймер на всех участников) ---
@@ -521,11 +547,21 @@ function detectSpeaking() {
         if (!user.analyser) return;
         user.analyser.getByteFrequencyData(volumeData);
         const average = volumeData.reduce((sum, v) => sum + v, 0) / volumeData.length;
-        if (!user.isMuted && average > 15) user.spokeAt = Date.now();
+        // Короткие щелчки не считаем речью: нужно около 0,2 секунды звука подряд
+        user.loudTicks = !user.isMuted && average > 15 ? (user.loudTicks || 0) + 1 : 0;
+        if (user.loudTicks >= 3) user.spokeAt = Date.now();
         // Небольшая задержка, чтобы рамка не мигала между словами
-        user.speaking = !user.isMuted && Date.now() - (user.spokeAt || 0) < 400;
+        user.speaking = !user.isMuted && Date.now() - (user.spokeAt || 0) < 500;
         user.cell.classList.toggle('speaking', user.speaking);
     });
+
+    // Вперёд выходит новый говорящий, только если первый сейчас молчит
+    if (users.get(frontId)?.speaking) return;
+    const speaker = [...users.keys()].find((id) => users.get(id).speaking);
+    if (speaker && speaker !== frontId) {
+        frontId = speaker;
+        updateLayout();
+    }
 }
 
 // Таймер в Web Worker: в свёрнутой вкладке обычные таймеры замедляются,
@@ -604,12 +640,14 @@ screenBtn.onclick = async () => {
 };
 
 // --- ЗАПИСЬ КОНФЕРЕНЦИИ ---
-// Кадр рисуется на canvas: демонстрации крупно, под ними участники с именами,
-// говорящий выделен зелёным. Звук всех участников сводится в одну дорожку.
+// Кадр повторяет интерфейс сайта (плашки, трансляция, порядок участников),
+// но без кнопок, чата и вкладок. Звук всех участников сводится в одну дорожку.
+const REC_W = 1280, REC_H = 720, REC_SCALE = 1.5; // файл 1920×1080
+
 function startRecording() {
     const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
+    canvas.width = REC_W * REC_SCALE;
+    canvas.height = REC_H * REC_SCALE;
     if (!window.MediaRecorder || !canvas.captureStream) return alert('Браузер не поддерживает запись.');
 
     try {
@@ -629,7 +667,10 @@ function startRecording() {
             'video/webm',
             'video/mp4'
         ].find((type) => MediaRecorder.isTypeSupported(type));
-        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        const recorder = new MediaRecorder(stream, {
+            videoBitsPerSecond: 4000000,
+            ...(mimeType && { mimeType })
+        });
         const current = recording;
         current.recorder = recorder;
         recorder.ondataavailable = (e) => { if (e.data.size > 0) current.chunks.push(e.data); };
@@ -690,62 +731,123 @@ function recordingVideo(id) {
 }
 
 function drawRecording() {
-    const { ctx, canvas, startedAt } = recording;
-    const W = canvas.width, H = canvas.height;
+    const { ctx } = recording;
+    ctx.setTransform(REC_SCALE, 0, 0, REC_SCALE, 0, 0);
     ctx.fillStyle = '#1a1a1c';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, REC_W, REC_H);
 
-    const list = [...users.entries()];
-    const sharers = list.filter(([, user]) => user.isSharing);
-    const seconds = Math.floor((Date.now() - startedAt) / 1000);
-    const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    const speakers = list.filter(([, u]) => u.speaking).map(([, u]) => u.name).join(', ');
-    drawText(`${time}   Говорит: ${speakers || '—'}`, 16, 26, W - 32, '#30d158');
+    const ids = orderedIds();
+    const pad = 20, gap = 12;
+    const width = REC_W - pad * 2, height = REC_H - pad * 2;
+    const sharers = ids.filter((id) => users.get(id).isSharing);
 
-    let top = 44;
-    if (sharers.length) {
-        const areaHeight = 500;
-        const width = W / sharers.length;
-        sharers.forEach(([id, user], i) => {
-            const video = recordingVideo(id);
-            const x = i * width;
-            if (video?.videoWidth) {
-                const scale = Math.min((width - 8) / video.videoWidth, areaHeight / video.videoHeight);
-                const w = video.videoWidth * scale, h = video.videoHeight * scale;
-                ctx.drawImage(video, x + (width - w) / 2, top + (areaHeight - h) / 2, w, h);
-            }
-            drawText(`Демонстрирует экран: ${user.name}`, x + 16, top + 26, width - 32);
-        });
-        top += areaHeight + 8;
+    if (!sharers.length) {
+        // Одинаковые плашки по центру, как на сайте
+        let best = { w: 0 };
+        for (let cols = 1; cols <= ids.length; cols++) {
+            const rows = Math.ceil(ids.length / cols);
+            const w = Math.min(440, (width - gap * (cols - 1)) / cols, (height - gap * (rows - 1)) / rows * 16 / 9);
+            if (w > best.w) best = { w, cols, rows };
+        }
+        drawRows(ids, best.cols, best.w, best.w * 9 / 16, gap, (REC_H - best.rows * best.w * 9 / 16 - (best.rows - 1) * gap) / 2);
+        return;
     }
 
-    // Участники: сетка в оставшемся месте
-    const cols = sharers.length ? Math.min(8, Math.max(4, Math.ceil(list.length / 2))) : Math.ceil(Math.sqrt(list.length));
-    const rows = Math.ceil(list.length / cols);
-    const w = W / cols, h = (H - top) / rows;
-    list.forEach(([, user], i) => {
-        const x = (i % cols) * w + 4, y = top + Math.floor(i / cols) * h + 4;
-        ctx.fillStyle = user.speaking ? '#1f4a2b' : '#2c2c2e';
-        ctx.fillRect(x, y, w - 8, h - 8);
-        if (user.speaking) {
-            ctx.strokeStyle = '#30d158';
-            ctx.lineWidth = 5;
-            ctx.strokeRect(x, y, w - 8, h - 8);
-        }
-        drawText(user.name, x + 10, y + h / 2 - 8, w - 28);
-        const status = user.speaking ? 'говорит' : user.isMuted ? 'микрофон выкл.' : 'микрофон вкл.';
-        drawText(user.isSharing ? `${status}, экран` : status, x + 10, y + h / 2 + 18, w - 28, '#aeaeb2', 14);
+    // Демонстрация крупно сверху, остальные участники маленькими плашками снизу
+    // Если демонстраций несколько, они делят верхнюю область
+    const others = sharers.length === 1 ? ids.filter((id) => id !== sharers[0]) : ids;
+    const cols = Math.min(others.length, others.length > 12 ? Math.ceil(others.length / 2) : 12);
+    const rows = cols ? Math.ceil(others.length / cols) : 0;
+    const thumbW = cols ? Math.min(180, (width - 8 * (cols - 1)) / cols) : 0;
+    const thumbH = thumbW * 0.62;
+    const stageH = height - (rows ? rows * (thumbH + 8) : 0);
+    const stageW = (width - gap * (sharers.length - 1)) / sharers.length;
+    sharers.forEach((id, i) => drawTile(id, pad + i * (stageW + gap), pad, stageW, stageH, true));
+    if (rows) drawRows(others, cols, thumbW, thumbH, 8, pad + stageH + 8);
+}
+
+// Ряды плашек с выравниванием по центру (неполный ряд тоже по центру)
+function drawRows(ids, cols, w, h, gap, top) {
+    ids.forEach((id, i) => {
+        const row = Math.floor(i / cols);
+        const inRow = Math.min(cols, ids.length - row * cols);
+        const left = (REC_W - inRow * w - (inRow - 1) * gap) / 2;
+        drawTile(id, left + (i % cols) * (w + gap), top + row * (h + gap), w, h, false);
     });
 }
 
-function drawText(text, x, y, maxWidth, color = '#ffffff', size = 18) {
+function roundedPath(x, y, w, h) {
     const { ctx } = recording;
-    ctx.font = `600 ${size}px sans-serif`;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-    ctx.strokeText(text, x, y, maxWidth);
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, y, maxWidth);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, 12);
+    else ctx.rect(x, y, w, h);
+}
+
+function drawTile(id, x, y, w, h, isStage) {
+    const { ctx } = recording;
+    const user = users.get(id);
+    const barH = Math.max(24, Math.min(44, h * 0.18));
+    const videoH = h - barH;
+
+    ctx.save();
+    roundedPath(x, y, w, h);
+    ctx.clip();
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(x, y, w, videoH);
+    ctx.fillStyle = '#1c1c1e';
+    ctx.fillRect(x, y + videoH, w, barH);
+
+    if (isStage) {
+        const video = recordingVideo(id);
+        if (video?.videoWidth) {
+            const scale = Math.min(w / video.videoWidth, videoH / video.videoHeight);
+            const vw = video.videoWidth * scale, vh = video.videoHeight * scale;
+            ctx.drawImage(video, x + (w - vw) / 2, y + (videoH - vh) / 2, vw, vh);
+        }
+    } else {
+        // Аватарка с первой буквой имени
+        const size = Math.min(72, Math.min(w, h) * 0.36);
+        const cx = x + w / 2, cy = y + videoH / 2;
+        const gradient = ctx.createLinearGradient(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2);
+        gradient.addColorStop(0, '#0a84ff');
+        gradient.addColorStop(1, '#5e5ce6');
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 ${size * 0.42}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(user.name.charAt(0).toUpperCase(), cx, cy);
+    }
+
+    // Имя и значок микрофона
+    const fontSize = Math.max(11, Math.min(15, w * 0.04));
+    const iconSize = fontSize * 1.2;
+    const textX = x + Math.max(6, Math.min(14, w * 0.03));
+    const middle = y + videoH + barH / 2;
+    const maxText = w - (textX - x) * 2 - iconSize - 6;
+    let name = user.name;
+    ctx.font = `600 ${fontSize}px sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    while (name.length > 1 && ctx.measureText(name).width > maxText) name = name.slice(0, -2) + '…';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(name, textX, middle);
+
+    ctx.translate(textX + ctx.measureText(name).width + 6, middle - iconSize / 2);
+    ctx.scale(iconSize / 24, iconSize / 24);
+    ctx.fillStyle = user.isMuted ? '#ff453a' : '#8e8e93';
+    const svg = user.isMuted ? icons.micOff : icons.micOn;
+    ctx.fill(new Path2D(svg.match(/ d="([^"]+)"/)[1]));
+    ctx.restore();
+
+    // Зелёная рамка у говорящего
+    roundedPath(x, y, w, h);
+    ctx.lineWidth = user.speaking ? 3 : 1;
+    ctx.strokeStyle = user.speaking ? '#30d158' : 'rgba(255,255,255,0.08)';
+    ctx.stroke();
 }
 
 recordBtn.onclick = () => recording ? stopRecording() : startRecording();
