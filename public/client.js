@@ -621,11 +621,27 @@ function attachTrack(id, track) {
 
 // Если браузер заблокировал автозапуск, запускаем по следующему клику
 function playMedia(element) {
+    if (!element) return;
     element.play().catch((e) => {
-        if (e.name !== 'NotAllowedError') return;
-        document.addEventListener('click', () => element.play().catch(console.error), { once: true });
+        if (e.name === 'NotAllowedError') {
+            // Браузер разрешит звук после следующего действия пользователя.
+            const unlock = () => {
+                audioContext?.resume().catch(() => {});
+                element.play().catch((error) => console.warn('Не удалось запустить звук:', error));
+            };
+            document.addEventListener('pointerdown', unlock, { once: true, capture: true });
+            document.addEventListener('keydown', unlock, { once: true, capture: true });
+        } else {
+            console.warn('Не удалось запустить медиапоток:', e);
+        }
     });
 }
+
+// Любое осознанное действие в комнате разблокирует удалённые аудиопотоки.
+document.addEventListener('pointerdown', () => {
+    audioContext?.resume().catch(() => {});
+    users.forEach((user) => { if (user.audio?.srcObject) playMedia(user.audio); });
+}, { capture: true });
 
 // Единственное место, где решается, что показывать в плитке
 function renderVideo(id) {
@@ -962,27 +978,40 @@ document.addEventListener('keydown', (e) => {
 // --- ИНДИКАТОР РЕЧИ (один таймер на всех участников) ---
 function setupAudioAnalyser(id, track) {
     const user = users.get(id);
+    if (!user || !track) return;
     try {
         user.source?.disconnect();
+        user.analyser?.disconnect();
+        user.silentGain?.disconnect();
         user.source = audioContext.createMediaStreamSource(new MediaStream([track]));
         user.analyser = audioContext.createAnalyser();
         user.analyser.fftSize = 256;
+        // Поддерживаем аудиограф активным, не воспроизводя собственный микрофон.
+        user.silentGain = audioContext.createGain();
+        user.silentGain.gain.value = 0;
         user.source.connect(user.analyser);
+        user.analyser.connect(user.silentGain);
+        user.silentGain.connect(audioContext.destination);
         if (recording) user.source.connect(recording.audio); // вошёл во время записи
     } catch (e) { console.error('Ошибка анализатора:', e); }
 }
 
-const volumeData = new Uint8Array(128);
+const timeData = new Uint8Array(256);
 function detectSpeaking() {
     users.forEach((user) => {
         if (!user.analyser) return;
-        user.analyser.getByteFrequencyData(volumeData);
-        const average = volumeData.reduce((sum, v) => sum + v, 0) / volumeData.length;
-        // Короткие щелчки не считаем речью: нужно около 0,2 секунды звука подряд
-        user.loudTicks = !user.isMuted && average > 15 ? (user.loudTicks || 0) + 1 : 0;
+        user.analyser.getByteTimeDomainData(timeData);
+        let squares = 0;
+        for (const sample of timeData) {
+            const normalized = (sample - 128) / 128;
+            squares += normalized * normalized;
+        }
+        const rms = Math.sqrt(squares / timeData.length);
+        // RMS устойчивее среднего спектра для тихой речи и разных микрофонов.
+        user.loudTicks = !user.isMuted && rms > 0.018 ? (user.loudTicks || 0) + 1 : 0;
         if (user.loudTicks >= 3) user.spokeAt = Date.now();
-        // Небольшая задержка, чтобы рамка не мигала между словами
-        user.speaking = !user.isMuted && Date.now() - (user.spokeAt || 0) < 500;
+        // Небольшая задержка, чтобы рамка не мигала между словами.
+        user.speaking = !user.isMuted && Date.now() - (user.spokeAt || 0) < 700;
         user.cell.classList.toggle('speaking', user.speaking);
     });
 
