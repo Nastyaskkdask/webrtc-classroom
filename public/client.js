@@ -326,19 +326,63 @@ $('kickedHomeBtn').onclick = () => { location.href = window.location.pathname; }
 // включается и выключается через replaceTrack, без пересоздания соединения.
 function createPeer(id, isOfferer) {
     const pc = new RTCPeerConnection({ ...iceConfig, bundlePolicy: 'max-bundle' });
-    const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [] };
+    const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [], restartTimer: null, restarting: false, restartAttempts: 0 };
     peers.set(id, peer);
+
+    const restartIce = (reason) => {
+        if (!peer.isOfferer || peer.restarting || peer.restartAttempts >= 2 || !socket.connected || pc.signalingState === 'closed') return;
+        peer.restarting = true;
+        peer.restartAttempts++;
+        enqueue(peer, async () => {
+            try {
+                console.warn(`ICE: перезапуск соединения с ${id}, причина: ${reason}`);
+                await sendOffer(id, { iceRestart: true });
+            } catch (error) {
+                console.error('Не удалось перезапустить ICE:', error);
+            } finally {
+                peer.restarting = false;
+            }
+        });
+    };
 
     pc.onicecandidate = ({ candidate }) => {
         if (candidate) socket.emit('signal', { target: id, signal: { candidate } });
     };
-    pc.ontrack = ({ track }) => attachTrack(id, track);
+    pc.onicecandidateerror = (event) => {
+        console.warn('ICE candidate error:', { peer: id, code: event.errorCode, text: event.errorText, url: event.url });
+    };
+    pc.ontrack = ({ track }) => {
+        attachTrack(id, track);
+        if (track.kind === 'audio') {
+            track.onunmute = () => {
+                console.info('Удалённый аудиотрек активен:', id);
+                const audio = users.get(id)?.audio;
+                if (audio) playMedia(audio);
+            };
+            track.onmute = () => console.warn('Удалённый аудиотрек временно замьючен:', id);
+            track.onended = () => console.warn('Удалённый аудиотрек завершён:', id);
+        }
+    };
+    pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        console.info('ICE state:', id, state);
+        if (state === 'connected' || state === 'completed') {
+            clearTimeout(peer.restartTimer);
+            peer.restartTimer = null;
+            peer.restartAttempts = 0;
+        } else if (state === 'disconnected') {
+            clearTimeout(peer.restartTimer);
+            peer.restartTimer = setTimeout(() => restartIce('disconnected > 5 sec'), 5000);
+        } else if (state === 'failed') {
+            clearTimeout(peer.restartTimer);
+            peer.restartTimer = null;
+            restartIce('failed');
+        }
+    };
     pc.onconnectionstatechange = () => {
         // Иначе чёрную плитку не отличить от проблем с сетью
         users.get(id)?.cell.classList.toggle('no-link', ['failed', 'disconnected'].includes(pc.connectionState));
-        if (pc.connectionState === 'failed' && isOfferer) {
-            enqueue(peer, () => sendOffer(id, { iceRestart: true }));
-        }
+        console.info('Peer connection state:', id, pc.connectionState);
     };
     return peer;
 }
@@ -557,6 +601,8 @@ function addUser(id, info) {
         user.audio = el('audio', '', cell);
         user.audio.autoplay = true;
         user.audio.playsInline = true;
+        user.audio.muted = false;
+        user.audio.volume = 1;
 
         const volume = el('div', 'volume-control-v', cell);
         volume.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1" style="--val: 100%;">';
@@ -603,7 +649,11 @@ function removeUser(id) {
         exitFullscreenIfNoStream();
         updateLayout();
     }
-    peers.get(id)?.pc.close();
+    const peer = peers.get(id);
+    if (peer) {
+        clearTimeout(peer.restartTimer);
+        peer.pc.close();
+    }
     peers.delete(id);
 }
 
