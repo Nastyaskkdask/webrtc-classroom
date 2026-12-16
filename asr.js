@@ -11,13 +11,21 @@ const MODELS_DIR = path.join(__dirname, 'models');
 const MODEL_DIR = path.join(MODELS_DIR, MODEL_NAME);
 const SAMPLE_RATE = 16000;
 
+// Вторая, более точная модель GigaAM (Сбер): исправляет готовую фразу после паузы.
+// Быстрая потоковая модель показывает текст по ходу речи, GigaAM даёт итоговый текст.
+const GIGA_NAME = 'sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19';
+const GIGA_URL = `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${GIGA_NAME}.tar.bz2`;
+const GIGA_DIR = path.join(MODELS_DIR, GIGA_NAME);
+const MAX_UTTERANCE = SAMPLE_RATE * 30;
+
 let recognizer = null;
+let accurate = null;
 let loading = null;
 
-async function downloadModel() {
-  if (fs.existsSync(path.join(MODEL_DIR, 'tokens.txt'))) return;
-  console.log('Скачиваю модель распознавания речи (около 25 МБ)...');
-  const response = await fetch(MODEL_URL);
+async function downloadModel(name = MODEL_NAME, url = MODEL_URL, dir = MODEL_DIR, size = 'около 25 МБ') {
+  if (fs.existsSync(path.join(dir, 'tokens.txt'))) return;
+  console.log(`Скачиваю модель распознавания речи ${name} (${size})...`);
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`Не удалось скачать модель: HTTP ${response.status}`);
 
   // Распаковываем во временную папку, чтобы не оставить половину модели при обрыве
@@ -27,9 +35,30 @@ async function downloadModel() {
   const archive = path.join(tmp, 'model.tar');
   await pipeline(Readable.fromWeb(response.body), require('unbzip2-stream')(), fs.createWriteStream(archive));
   await require('tar').x({ file: archive, cwd: tmp });
-  fs.rmSync(MODEL_DIR, { recursive: true, force: true });
-  fs.renameSync(path.join(tmp, MODEL_NAME), MODEL_DIR);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.renameSync(path.join(tmp, name), dir);
   fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// Точная модель необязательна: если не загрузилась, остаётся быстрая
+async function loadAccurate(sherpa) {
+  if (process.env.ASR_FAST) return;
+  try {
+    await downloadModel(GIGA_NAME, GIGA_URL, GIGA_DIR, 'около 170 МБ');
+    accurate = new sherpa.OfflineRecognizer({
+      featConfig: { sampleRate: SAMPLE_RATE, featureDim: 64 },
+      modelConfig: {
+        nemoCtc: { model: path.join(GIGA_DIR, 'model.int8.onnx') },
+        tokens: path.join(GIGA_DIR, 'tokens.txt'),
+        numThreads: 2,
+        provider: 'cpu',
+      },
+    });
+    console.log('Точная модель GigaAM готова');
+  } catch (error) {
+    accurate = null;
+    console.error('Точная модель недоступна, работает быстрая:', error.message);
+  }
 }
 
 // Загружает модель один раз. Если не получилось, следующий вызов попробует снова
@@ -57,6 +86,7 @@ function load() {
       rule3MinUtteranceLength: 20,
     });
     console.log('Распознавание речи готово');
+    await loadAccurate(sherpa);
   })().catch((error) => {
     loading = null;
     throw error;
@@ -69,6 +99,9 @@ function createSpeaker(onPhrase, onPartial) {
   let lastPartial = '';
   let stream = recognizer.createStream();
   let startedAt = null;
+  let utterance = []; // звук текущей фразы для точной модели
+  let utteranceLength = 0;
+  let chain = Promise.resolve(); // фразы одного человека выдаются по порядку
 
   const decode = () => {
     while (recognizer.isReady(stream)) recognizer.decode(stream);
@@ -76,11 +109,32 @@ function createSpeaker(onPhrase, onPartial) {
   };
 
   const finish = (text) => {
-    if (text) {
-      onPhrase(cap(text), startedAt);
-    }
+    const began = startedAt;
+    const audio = utterance;
+    const length = utteranceLength;
+    utterance = [];
+    utteranceLength = 0;
     startedAt = null;
     lastPartial = '';
+    if (!text) return;
+    chain = chain.then(async () => {
+      let best = text;
+      // Точная модель перечитывает всю фразу целиком
+      if (accurate && length > SAMPLE_RATE * 0.3) {
+        try {
+          const samples = new Float32Array(length);
+          let offset = 0;
+          for (const part of audio) { samples.set(part, offset); offset += part.length; }
+          const offline = accurate.createStream();
+          offline.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
+          await accurate.decodeAsync(offline);
+          best = accurate.getResult(offline).text.trim() || text;
+        } catch (error) {
+          console.error('Ошибка точной модели:', error.message);
+        }
+      }
+      onPhrase(cap(best), began);
+    });
   };
 
   const cap = (text) => {
@@ -94,6 +148,12 @@ function createSpeaker(onPhrase, onPartial) {
       const samples = new Float32Array(Math.floor(pcm.length / 2));
       for (let i = 0; i < samples.length; i++) samples[i] = pcm.readInt16LE(i * 2) / 32768;
       stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
+      if (accurate) {
+        utterance.push(samples);
+        utteranceLength += samples.length;
+        // Тишину в начале отбрасываем, чтобы фраза не росла бесконечно
+        while (utteranceLength > MAX_UTTERANCE && utterance.length > 1) utteranceLength -= utterance.shift().length;
+      }
       const text = decode();
       if (text) startedAt ||= new Date();
       if (text && text !== lastPartial && onPartial && !recognizer.isEndpoint(stream)) {
@@ -109,9 +169,10 @@ function createSpeaker(onPhrase, onPartial) {
     flush() {
       stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: new Float32Array(SAMPLE_RATE * 0.8) });
       finish(decode());
+      return chain;
       stream = recognizer.createStream();
     },
   };
 }
 
-module.exports = { load, createSpeaker, isReady: () => Boolean(recognizer), SAMPLE_RATE };
+module.exports = { load, createSpeaker, isReady: () => Boolean(recognizer), isAccurate: () => Boolean(accurate), SAMPLE_RATE };

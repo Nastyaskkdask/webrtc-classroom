@@ -23,7 +23,12 @@ const chatBox = $('chat-box');
 const subsPanel = $('subs-panel');
 const subsBox = $('subs-box');
 const subsBtn = $('subsBtn');
-const handBtn = $('handBtn');
+const photoBtn = $('photoBtn');
+const photoInput = $('photoInput');
+const nameError = $('nameError');
+const roomError = $('roomError');
+const endedScreen = $('ended-screen');
+const summaryBtn = $('summaryBtn');
 const hostBtn = $('hostBtn');
 const hostMenu = $('host-menu');
 const micSelect = $('micSelect');
@@ -58,7 +63,6 @@ const icons = {
     chat: '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/></svg>',
     fullscreen: '<svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
     subs: '<svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z"/></svg>',
-    hand: '<svg viewBox="0 0 24 24"><path d="M21 7c0-1.1-.9-2-2-2-.37 0-.72.1-1.02.28A2 2 0 0 0 16 4c-.54 0-1.03.22-1.39.57A2 2 0 0 0 12.5 3c-1.1 0-2 .9-2 2v.3A1.99 1.99 0 0 0 8 7.2V14l-1.8-2.4a1.5 1.5 0 0 0-2.4 1.8l3.5 5.6C8.4 20.2 10 21 11.8 21H15c3.3 0 6-2.7 6-6V7zm-2 8c0 2.2-1.8 4-4 4h-3.2c-1.2 0-2.2-.5-2.7-1.4L6 14.2l2 1.8V7.2c0-.4.3-.7.7-.7s.8.3.8.7V12h1.5V5c0-.3.2-.5.5-.5s.5.2.5.5v7H13V4.8c0-.3.2-.5.5-.5s.5.2.5.5V12h1.5V6.5c0-.3.2-.5.5-.5s.5.2.5.5V12H18V7.5c0-.3.2-.5.5-.5s.5.2.5.5V15z"/></svg>',
     shield: '<svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg>',
     fullscreenExit: '<svg viewBox="0 0 24 24"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>'
 };
@@ -68,7 +72,6 @@ screenBtn.innerHTML = icons.screen;
 recordBtn.innerHTML = icons.record;
 chatBtn.innerHTML = icons.chat;
 subsBtn.innerHTML = icons.subs;
-handBtn.innerHTML = icons.hand;
 hostBtn.innerHTML = icons.shield;
 
 // --- ПРОФИЛЬ: имя, значок, личный код (хранятся в браузере) ---
@@ -80,44 +83,96 @@ const AVATARS = [
     ['🦄', '#ff6482', '#bf5af2'], ['🐧', '#64d2ff', '#0a84ff'], ['🐨', '#98989d', '#636366'],
     ['🦉', '#a2845e', '#5e5ce6'], ['🐲', '#30d158', '#0a84ff']
 ];
-const DEFAULT_GRADIENT = ['#0a84ff', '#5e5ce6'];
+const DEFAULT_GRADIENT = ['#6d7dff', '#a66bff'];
 
 const store = {
     get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
     set(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* хранилище недоступно */ } }
 };
 const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
-const clientId = store.get('classroom.clientId') || randomToken();
-store.set('classroom.clientId', clientId);
+// Личный код вкладки: в sessionStorage, поэтому две вкладки одного браузера — это два разных участника
+const tabStore = {
+    get(key) { try { return sessionStorage.getItem(key); } catch (e) { return null; } },
+    set(key, value) { try { sessionStorage.setItem(key, value); } catch (e) { /* хранилище недоступно */ } }
+};
+const clientId = tabStore.get('classroom.clientId') || randomToken();
+tabStore.set('classroom.clientId', clientId);
 
 let myAvatar = Math.min(Math.max(parseInt(store.get('classroom.avatar'), 10) || 0, 0), AVATARS.length - 1);
 const savedName = store.get('classroom.name');
 if (savedName) nameInput.value = savedName;
+
+let myPhoto = store.get('classroom.photo') || null;
+let usePhoto = Boolean(myPhoto) && store.get('classroom.usePhoto') === '1';
 
 function avatarStyle(index) {
     const [, from, to] = AVATARS[index] || [null, ...DEFAULT_GRADIENT];
     return `linear-gradient(135deg, ${from}, ${to})`;
 }
 
-// Заполняет круг значком (эмодзи или буква имени)
-function paintAvatar(node, index, name) {
-    node.style.background = avatarStyle(index);
-    node.textContent = index ? AVATARS[index][0] : (name || '?').charAt(0).toUpperCase();
-    node.classList.toggle('emoji', index > 0);
+// Заполняет круг значком: своё фото, эмодзи или буква имени
+function paintAvatar(node, index, name, photo) {
+    node.classList.toggle('photo', Boolean(photo));
+    node.classList.toggle('emoji', !photo && index > 0);
+    if (photo) {
+        node.style.background = `url("${photo}") center / cover`;
+        node.textContent = '';
+    } else {
+        node.style.background = avatarStyle(index);
+        node.textContent = index ? AVATARS[index][0] : (name || '?').charAt(0).toUpperCase();
+    }
 }
 
 function renderAvatarPicker() {
-    paintAvatar(avatarPreview, myAvatar, nameInput.value.trim() || 'Участник');
-    avatarGrid.querySelectorAll('.avatar-option').forEach((b, i) => b.classList.toggle('selected', i === myAvatar));
+    paintAvatar(avatarPreview, myAvatar, nameInput.value.trim() || 'Участник', usePhoto ? myPhoto : null);
+    avatarGrid.innerHTML = '';
+    const add = (index, photo) => {
+        const option = el('button', 'avatar-option', avatarGrid);
+        option.type = 'button';
+        option.title = photo ? 'Моё фото' : index ? 'Значок' : 'Первая буква имени';
+        paintAvatar(option, index, 'А', photo);
+        option.classList.toggle('selected', photo ? usePhoto : !usePhoto && index === myAvatar);
+        option.onclick = () => {
+            usePhoto = Boolean(photo);
+            if (!photo) myAvatar = index;
+            renderAvatarPicker();
+        };
+    };
+    add(0);
+    if (myPhoto) add(0, myPhoto);
+    AVATARS.forEach((_, index) => index && add(index));
 }
-AVATARS.forEach((_, index) => {
-    const option = el('button', 'avatar-option', avatarGrid);
-    option.type = 'button';
-    option.title = index ? 'Значок' : 'Первая буква имени';
-    paintAvatar(option, index, 'А');
-    option.onclick = () => { myAvatar = index; renderAvatarPicker(); };
+nameInput.addEventListener('input', () => {
+    nameInput.classList.remove('bad');
+    nameError.classList.add('hidden');
+    renderAvatarPicker();
 });
-nameInput.addEventListener('input', renderAvatarPicker);
+roomCodeInput.addEventListener('input', () => roomError.classList.add('hidden'));
+
+// Своё фото: обрезаем до квадрата и уменьшаем, чтобы оно легко передавалось другим
+photoBtn.onclick = () => photoInput.click();
+photoInput.onchange = () => {
+    const file = photoInput.files[0];
+    photoInput.value = '';
+    if (!file) return;
+    const image = new Image();
+    const url = URL.createObjectURL(file);
+    image.onload = () => {
+        const side = Math.min(image.naturalWidth, image.naturalHeight);
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 128;
+        canvas.getContext('2d').drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, 128, 128);
+        URL.revokeObjectURL(url);
+        let quality = 0.85, data = canvas.toDataURL('image/jpeg', quality);
+        while (data.length > 40000 && quality > 0.3) data = canvas.toDataURL('image/jpeg', (quality -= 0.15));
+        myPhoto = data;
+        usePhoto = true;
+        store.set('classroom.photo', myPhoto);
+        renderAvatarPicker();
+    };
+    image.onerror = () => { URL.revokeObjectURL(url); alert('Не удалось открыть это изображение.'); };
+    image.src = url;
+};
 renderAvatarPicker();
 
 // --- ВХОД ---
@@ -130,9 +185,25 @@ createBtn.onclick = () => {
     startConference(id);
 };
 
-joinBtn.onclick = () => {
+joinBtn.onclick = async () => {
     const code = roomCodeInput.value.trim().toUpperCase();
     if (!code) return alert('Введите код комнаты');
+    const name = nameInput.value.trim() || 'Участник';
+    joinBtn.disabled = true;
+    try {
+        const query = new URLSearchParams({ room: code, name, client: clientId });
+        const { closed, taken } = await (await fetch('/check-name?' + query)).json();
+        if (closed) {
+            roomError.textContent = 'Эта конференция уже завершена. Войти в неё нельзя.';
+            return roomError.classList.remove('hidden');
+        }
+        if (taken) {
+            nameInput.classList.add('bad');
+            nameError.classList.remove('hidden');
+            return nameInput.focus();
+        }
+    } catch (e) { console.warn('Проверка имени не удалась:', e); }
+    finally { joinBtn.disabled = false; }
     startConference(code);
 };
 
@@ -143,6 +214,7 @@ async function startConference(id) {
     roomId = id;
     store.set('classroom.name', myName);
     store.set('classroom.avatar', String(myAvatar));
+    store.set('classroom.usePhoto', usePhoto ? '1' : '0');
 
     // AudioContext создаём прямо по клику, иначе Safari оставит его выключенным
     audioContext = audioContext || new (window.AudioContext || window.webkitAudioContext)();
@@ -150,7 +222,7 @@ async function startConference(id) {
 
     try {
         localStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
         });
     } catch (err) {
         console.error('Ошибка доступа к медиа:', err);
@@ -159,6 +231,7 @@ async function startConference(id) {
         return;
     }
     localStream.getAudioTracks()[0].enabled = false;
+    localStream.getAudioTracks()[0].contentHint = 'speech';
 
     try {
         const response = await fetch('/ice-config');
@@ -168,10 +241,10 @@ async function startConference(id) {
     joinScreen.classList.add('hidden');
     mainApp.classList.remove('hidden');
     roomCodeDisplay.textContent = roomId;
-    [micBtn, screenBtn, recordBtn, chatBtn, subsBtn, handBtn, chatInput, sendBtn].forEach((el) => el.disabled = false);
+    [micBtn, screenBtn, recordBtn, chatBtn, subsBtn, chatInput, sendBtn].forEach((el) => el.disabled = false);
     window.history.pushState({}, '', '?room=' + roomId);
 
-    addUser(MY_ID, { name: myName, isMuted: true, isSharing: false, avatar: myAvatar });
+    addUser(MY_ID, { name: myName, isMuted: true, isSharing: false, avatar: myAvatar, avatarImg: usePhoto ? myPhoto : null });
     setupAudioAnalyser(MY_ID, localStream.getAudioTracks()[0]);
     updateMicBtn(false);
     refreshMics();
@@ -187,8 +260,8 @@ function sendJoin() {
         isMuted: users.get(MY_ID).isMuted,
         isSharing: Boolean(screenStream),
         isRecording: Boolean(recording),
-        isHandRaised: Boolean(users.get(MY_ID).isHandRaised),
         avatar: myAvatar,
+        avatarImg: usePhoto ? myPhoto : null,
         clientId,
         hostKey: store.get('classroom.host.' + roomId) || ''
     });
@@ -253,7 +326,7 @@ $('kickedHomeBtn').onclick = () => { location.href = window.location.pathname; }
 // В каждом соединении с самого начала есть и аудио-, и видеоканал: демонстрация
 // включается и выключается через replaceTrack, без пересоздания соединения.
 function createPeer(id, isOfferer) {
-    const pc = new RTCPeerConnection(iceConfig);
+    const pc = new RTCPeerConnection({ ...iceConfig, bundlePolicy: 'max-bundle' });
     const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [] };
     peers.set(id, peer);
 
@@ -276,9 +349,43 @@ function enqueue(peer, task) {
     peer.queue = peer.queue.then(task).catch((e) => console.error('Ошибка WebRTC:', e));
 }
 
+// Качество звука: Opus для речи с коррекцией потерь пакетов и битрейтом 64 кбит/с
+function tuneOpus(sdp) {
+    const payload = sdp.match(/a=rtpmap:(\d+) opus\/48000/)?.[1];
+    if (!payload) return sdp;
+    const extra = 'useinbandfec=1;usedtx=0;stereo=0;sprop-stereo=0;maxaveragebitrate=64000;maxplaybackrate=48000';
+    const line = new RegExp(`a=fmtp:${payload} ([^\\r\\n]*)`);
+    if (line.test(sdp)) {
+        return sdp.replace(line, (match, params) => {
+            const kept = params.split(';').filter((p) => p && !extra.split(';').some((e) => e.split('=')[0] === p.split('=')[0]));
+            return `a=fmtp:${payload} ${[...kept, extra].join(';')}`;
+        });
+    }
+    return sdp.replace(new RegExp(`(a=rtpmap:${payload} opus/48000/2\\r?\\n)`), `$1a=fmtp:${payload} ${extra}\r\n`);
+}
+
+// Звук важнее картинки: даём ему высокий приоритет в сети
+async function tuneAudioSender(pc) {
+    try {
+        const sender = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')?.sender;
+        if (!sender) return;
+        const params = sender.getParameters();
+        if (!params.encodings?.length) params.encodings = [{}];
+        params.encodings[0].maxBitrate = 64000;
+        params.encodings[0].priority = 'high';
+        params.encodings[0].networkPriority = 'high';
+        await sender.setParameters(params);
+    } catch (e) { /* не все браузеры это умеют */ }
+}
+
+async function setLocal(pc, description) {
+    await pc.setLocalDescription({ type: description.type, sdp: tuneOpus(description.sdp) });
+    tuneAudioSender(pc);
+}
+
 async function sendOffer(id, options) {
     const { pc } = peers.get(id);
-    await pc.setLocalDescription(await pc.createOffer(options));
+    await setLocal(pc, await pc.createOffer(options));
     socket.emit('signal', { target: id, signal: { sdp: pc.localDescription } });
 }
 
@@ -313,7 +420,7 @@ async function handleSignal(id, peer, signal) {
             transceiver.direction = 'sendrecv';
             await transceiver.sender.replaceTrack(stream?.getTracks().find((t) => t.kind === transceiver.receiver.track.kind) || null);
         }
-        await pc.setLocalDescription(await pc.createAnswer());
+        await setLocal(pc, await pc.createAnswer());
         socket.emit('signal', { target: id, signal: { sdp: pc.localDescription } });
     }
 }
@@ -334,10 +441,10 @@ socket.on('room-users', (list) => {
 socket.on('user-joined', ({ id, ...info }) => addUser(id, info));
 socket.on('user-left', removeUser);
 
-socket.on('user-state', ({ id, isMuted, isSharing, isRecording, isHandRaised }) => {
+socket.on('user-state', ({ id, isMuted, isSharing, isRecording, micDenied: denied }) => {
     const user = users.get(id);
     if (!user) return;
-    if (isHandRaised !== undefined) setHand(id, isHandRaised);
+    if (denied !== undefined) setDenied(id, denied);
     if (isMuted !== undefined) setMuted(id, isMuted);
     if (isSharing !== undefined) setSharing(id, isSharing);
     if (isRecording !== undefined) {
@@ -370,7 +477,7 @@ function addUser(id, info) {
     video.muted = true;
 
     const avatar = el('div', 'user-avatar', container);
-    paintAvatar(avatar, info.avatar || 0, info.name);
+    paintAvatar(avatar, info.avatar || 0, info.name, info.avatarImg);
 
     const watchBtn = el('button', 'watch-stream-btn', container);
     watchBtn.textContent = 'Смотреть трансляцию';
@@ -383,7 +490,7 @@ function addUser(id, info) {
     closeBtn.textContent = '✕ Закрыть трансляцию';
 
     el('div', 'rec-mark', container).textContent = '● ЗАПИСЬ';
-    el('div', 'hand-mark', container).textContent = '✋';
+    el('div', 'deny-mark', container).textContent = '🚫 Микрофон запрещён';
     el('div', 'link-mark', container).textContent = 'Нет соединения';
     cell.classList.toggle('recording', Boolean(info.isRecording));
 
@@ -396,20 +503,17 @@ function addUser(id, info) {
     hostMark.title = 'Ведущий';
     hostMark.style.display = info.isHost ? '' : 'none';
 
-    // Кнопки ведущего (видны только ему)
+    // Кнопки ведущего: видны только ему и только когда нажмёшь на плитку участника
     if (!isMe) {
-        const actions = el('div', 'host-actions', infoBar);
+        const actions = el('div', 'host-actions', container);
         const mute = el('button', 'mute', actions);
-        mute.textContent = '🔇';
-        mute.title = 'Выключить микрофон';
+        mute.textContent = '🔇 Выключить микрофон';
         mute.onclick = (e) => { e.stopPropagation(); socket.emit('force-mute', id); };
-        const lower = el('button', 'lower', actions);
-        lower.textContent = '✋';
-        lower.title = 'Опустить руку';
-        lower.onclick = (e) => { e.stopPropagation(); socket.emit('lower-hand', id); };
+        const allow = el('button', 'allow', actions);
+        allow.textContent = '🎙 Разрешить микрофон';
+        allow.onclick = (e) => { e.stopPropagation(); socket.emit('allow-mic', id); };
         const kick = el('button', 'kick', actions);
-        kick.textContent = '✕';
-        kick.title = 'Исключить из конференции';
+        kick.textContent = '✕ Исключить';
         kick.onclick = (e) => {
             e.stopPropagation();
             if (confirm(`Исключить участника «${users.get(id)?.name}»? Он не сможет вернуться в эту комнату.`)) socket.emit('kick', id);
@@ -467,7 +571,7 @@ function addUser(id, info) {
     }
 
     setMuted(id, info.isMuted);
-    cell.classList.toggle('hand', Boolean(info.isHandRaised));
+    if (info.micDenied) setDenied(id, true);
     renderVideo(id);
 }
 
@@ -688,12 +792,12 @@ function layoutFullscreen(ids, W, H, arrow) {
     else placeArrows(8 + side / 2 - arrow - 4, 8 + side / 2 + 4, H - 8 - arrow / 2);
 }
 
-// Порядок плиток: ведущий трансляцию закреплён первым, затем тот, кто говорит, затем поднявшие руку, затем остальные.
+// Порядок плиток: ведущий трансляцию закреплён первым, затем тот, кто говорит, затем остальные.
 // Последний говоривший остаётся первым, пока не заговорит кто-то другой.
 let frontId = null;
 
 function orderedIds() {
-    const rank = (id) => users.get(id).isSharing ? 0 : id === frontId ? 1 : users.get(id).isHandRaised ? 2 : 3;
+    const rank = (id) => users.get(id).isSharing ? 0 : id === frontId ? 1 : 2;
     return [...users.keys()].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -717,34 +821,23 @@ function setMuted(id, isMuted) {
     user.isMuted = isMuted;
     user.micIcon.className = isMuted ? 'icon-mic-off' : 'icon-mic-on';
     user.micIcon.innerHTML = isMuted ? icons.micOff : icons.micOn;
+    user.cell.classList.toggle('live', !isMuted);
     if (isMuted) user.cell.classList.remove('speaking');
 }
 
-// --- РУКА И ВЕДУЩИЙ ---
-function setHand(id, raised) {
+// --- ВЕДУЩИЙ ---
+// Если ведущий запретил микрофон, включить его можно только после его разрешения
+let micDenied = false;
+function setDenied(id, denied) {
     const user = users.get(id);
-    if (!user || Boolean(user.isHandRaised) === raised) return;
-    animateLayout(() => {
-        user.isHandRaised = raised;
-        user.cell.classList.toggle('hand', raised);
-        updateLayout();
-    });
-    if (raised && id !== MY_ID) showToast(`✋ ${user.name} поднимает руку`);
+    if (!user) return;
+    user.micDenied = denied;
+    user.cell.classList.toggle('denied', denied);
+    if (id === MY_ID) {
+        micDenied = denied;
+        micBtn.classList.toggle('denied', denied);
+    }
 }
-
-handBtn.onclick = () => {
-    const raised = !users.get(MY_ID).isHandRaised;
-    setHand(MY_ID, raised);
-    handBtn.classList.toggle('on', raised);
-    handBtn.title = raised ? 'Опустить руку' : 'Поднять руку';
-    socket.emit('hand-state', raised);
-};
-socket.on('hand-lowered', () => {
-    setHand(MY_ID, false);
-    handBtn.classList.remove('on');
-    handBtn.title = 'Поднять руку';
-    showToast('Ведущий опустил вашу руку');
-});
 
 let iAmHost = false;
 function setHost(isHost) {
@@ -755,21 +848,39 @@ function setHost(isHost) {
     if (me) me.hostMark.style.display = isHost ? '' : 'none';
     if (!isHost) hostMenu.classList.add('hidden');
 }
-socket.on('role', ({ isHost }) => {
+socket.on('role', ({ isHost, micDenied: denied }) => {
     setHost(isHost);
+    setDenied(MY_ID, Boolean(denied));
     if (isHost) showToast('Вы ведущий этой комнаты');
+    // После входа и переподключения сервер считает микрофон выключенным: сообщаем, если это не так
+    if (localStream.getAudioTracks()[0].enabled) {
+        if (denied) setMic(false);
+        else socket.emit('toggle-mute', false);
+    }
 });
 
 socket.on('force-mute', () => {
-    if (!localStream.getAudioTracks()[0].enabled) return;
-    setMic(false);
-    showToast('Ведущий выключил ваш микрофон');
+    const wasOn = localStream.getAudioTracks()[0].enabled;
+    setDenied(MY_ID, true);
+    if (wasOn) setMic(false);
+    showToast(wasOn
+        ? 'Ведущий выключил ваш микрофон. Включить его можно после разрешения ведущего'
+        : 'Микрофон запрещён ведущим. Попросите у него разрешение');
+});
+socket.on('mic-allowed', () => {
+    setDenied(MY_ID, false);
+    showToast('Ведущий разрешил вам использовать микрофон');
 });
 
 hostBtn.onclick = (e) => { e.stopPropagation(); hostMenu.classList.toggle('hidden'); };
 document.addEventListener('click', (e) => {
     if (!hostMenu.classList.contains('hidden') && !e.target.closest('#host-menu')) hostMenu.classList.add('hidden');
 });
+$('allowAllBtn').onclick = () => {
+    socket.emit('allow-all');
+    hostMenu.classList.add('hidden');
+    showToast('Микрофоны всем участникам разрешены');
+};
 $('muteAllBtn').onclick = () => {
     socket.emit('mute-all');
     hostMenu.classList.add('hidden');
@@ -901,6 +1012,7 @@ function updateMicBtn(isOn) {
 }
 
 function setMic(isOn) {
+    if (isOn && micDenied) return showToast('Ведущий запретил микрофон. Включить его можно после разрешения');
     localStream.getAudioTracks()[0].enabled = isOn;
     updateMicBtn(isOn);
     setMuted(MY_ID, !isOn);
@@ -971,6 +1083,7 @@ function stopScreenShare() {
     sendScreenTrack();
     setSharing(MY_ID, false);
     socket.emit('screen-state', false);
+    stopShots();
     if (micBeforeShare) setMic(true);
 }
 
@@ -996,6 +1109,7 @@ screenBtn.onclick = async () => {
         sendScreenTrack();
         setSharing(MY_ID, true);
         socket.emit('screen-state', true);
+        startShots();
     } catch (err) {
         console.error('Ошибка захвата экрана:', err);
     } finally {
@@ -1047,40 +1161,53 @@ async function updateSpeechCapture() {
 }
 
 socket.on('transcribe', (on) => {
-    // Предупреждаем, если расшифровку включил кто-то другой
-    if (on && !wantSpeech && !recording && !subsOn) showToast('● Идёт расшифровка речи (запись или субтитры у одного из участников)');
+    // Предупреждаем участников, что речь распознаётся
+    if (on && !wantSpeech && joined) showToast('● В комнате ведётся расшифровка речи: она нужна для субтитров и содержания конференции');
     wantSpeech = on;
     updateSpeechCapture().catch((e) => console.error('Расшифровка:', e));
 });
 
+// Фразы приходят всем и хранятся (последние 200), даже если панель субтитров закрыта
 socket.on('transcript-line', (line) => {
     recording?.lines.push(line);
-    if (subsOn) addSubtitle(line, false);
+    addSubtitle(line, false);
 });
 socket.on('transcript-partial', (line) => { if (subsOn) addSubtitle(line, true); });
-socket.on('transcript-unavailable', () => showToast(recording
-    ? 'Расшифровка речи сейчас недоступна, записывается только видео'
-    : 'Субтитры сейчас недоступны'));
+socket.on('subs-history', (list) => {
+    subsBox.innerHTML = '';
+    partialLines.clear();
+    list.forEach((line) => addSubtitle(line, false, true));
+    showSubsHint();
+});
 
 // --- ЖИВЫЕ СУБТИТРЫ (панель слева) ---
 let subsOn = false;
 const partialLines = new Map(); // id говорящего -> строка, которая ещё дописывается
 
-function addSubtitle({ id, name, text }, isPartial) {
+function showSubsHint() {
+    if (!subsBox.querySelector('.sub-line') && !subsBox.querySelector('.subs-empty')) {
+        el('div', 'subs-empty', subsBox).textContent = 'Субтитры появятся, когда кто-нибудь заговорит с включённым микрофоном';
+    }
+}
+
+// Подряд идущие фразы одного человека подписываются один раз
+function addSubtitle({ id, author, name, text }, isPartial, fromHistory) {
     subsBox.querySelector('.subs-empty')?.remove();
     const atBottom = subsBox.scrollHeight - subsBox.scrollTop - subsBox.clientHeight < 40;
-    let div = partialLines.get(id);
+    let div = fromHistory ? null : partialLines.get(id);
     if (!div) {
-        div = el('div', 'sub-line', subsBox);
-        el('span', 'sub-name', div).textContent = id === socket.id ? name + ' (Вы)' : name;
+        const cont = subsBox.lastElementChild?.dataset.author === author;
+        div = el('div', 'sub-line' + (cont ? ' cont' : ''), subsBox);
+        div.dataset.author = author;
+        if (!cont) el('span', 'sub-name', div).textContent = name;
         el('span', 'sub-text', div);
-        partialLines.set(id, div);
+        if (!fromHistory) partialLines.set(id, div);
     }
     div.classList.toggle('partial', isPartial);
     div.querySelector('.sub-text').textContent = text; // только textContent
     if (!isPartial) partialLines.delete(id);
-    while (subsBox.children.length > 300) subsBox.firstChild.remove();
-    if (atBottom) subsBox.scrollTop = subsBox.scrollHeight;
+    while (subsBox.children.length > 200) subsBox.firstChild.remove();
+    if (atBottom || fromHistory) subsBox.scrollTop = subsBox.scrollHeight;
 }
 
 function setSubtitles(on) {
@@ -1090,10 +1217,7 @@ function setSubtitles(on) {
     if (on) {
         // На телефоне открыта может быть только одна панель
         if (phoneScreen.matches) chatPanel.classList.remove('open');
-        if (!subsBox.children.length) el('div', 'subs-empty', subsBox).textContent = 'Субтитры появятся, когда кто-нибудь заговорит с включённым микрофоном';
-    } else {
-        partialLines.clear();
-        subsBox.innerHTML = '';
+        subsBox.scrollTop = subsBox.scrollHeight;
     }
     if (joined) socket.emit('subtitles-state', on);
 }
@@ -1315,10 +1439,23 @@ function drawTile(id, x, y, w, h, isStage) {
         ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.font = `700 ${size * (user.avatarIndex ? 0.5 : 0.42)}px sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(user.avatarIndex ? AVATARS[user.avatarIndex][0] : user.name.charAt(0).toUpperCase(), cx, cy);
+        if (user.avatarImg && !user.avatarEl) {
+            user.avatarEl = new Image();
+            user.avatarEl.src = user.avatarImg;
+        }
+        if (user.avatarEl?.complete && user.avatarEl.naturalWidth) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(user.avatarEl, cx - size / 2, cy - size / 2, size, size);
+            ctx.restore();
+        } else {
+            ctx.font = `700 ${size * (user.avatarIndex ? 0.5 : 0.42)}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(user.avatarIndex ? AVATARS[user.avatarIndex][0] : user.name.charAt(0).toUpperCase(), cx, cy);
+        }
     }
 
     // Имя и значок микрофона
@@ -1342,13 +1479,6 @@ function drawTile(id, x, y, w, h, isStage) {
     ctx.fill(new Path2D(svg.match(/ d="([^"]+)"/)[1]));
     ctx.restore();
 
-    if (user.isHandRaised) {
-        ctx.font = `${Math.max(16, Math.min(28, h * 0.2))}px sans-serif`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillText('✋', x + 8, y + 6);
-    }
-
     // Зелёная рамка у говорящего
     roundedPath(x, y, w, h);
     ctx.lineWidth = user.speaking ? 3 : 1;
@@ -1363,6 +1493,104 @@ window.addEventListener('beforeunload', (e) => {
     if (recording) e.preventDefault();
 });
 
+// --- ЗАВЕРШЕНИЕ КОНФЕРЕНЦИИ И СОДЕРЖАНИЕ ---
+let ended = false;
+let summaryTimer;
+
+function enableSummary() {
+    clearInterval(summaryTimer);
+    summaryBtn.disabled = false;
+    summaryBtn.textContent = '⬇ Скачать содержание';
+    summaryBtn.onclick = () => { location.href = '/summary/' + encodeURIComponent(roomId); };
+}
+
+function showEnded(text) {
+    ended = true;
+    joined = false;
+    connBanner.classList.remove('show');
+    if (text) $('endedText').textContent = text;
+    endedScreen.classList.remove('hidden');
+    clearInterval(summaryTimer);
+    const check = async () => {
+        try {
+            const { status } = await (await fetch('/summary/' + encodeURIComponent(roomId) + '/status')).json();
+            if (status === 'ready') enableSummary();
+        } catch (e) { /* повторим */ }
+    };
+    summaryTimer = setInterval(check, 3000);
+    check();
+}
+
+socket.on('conference-ended', async () => {
+    if (ended) return;
+    ended = true;
+    try { await stopRecording(); } catch (e) { console.error(e); }
+    stopShots();
+    peers.forEach(({ pc }) => pc.close());
+    peers.clear();
+    screenStream?.getTracks().forEach((t) => t.stop());
+    localStream?.getTracks().forEach((t) => t.stop());
+    showEnded(iAmHost ? 'Вы завершили конференцию. Войти в эту комнату больше нельзя.' : 'Ведущий завершил конференцию. Войти в эту комнату больше нельзя.');
+});
+socket.on('summary-ready', enableSummary);
+socket.on('room-closed', () => showEnded('Эта конференция уже завершена.'));
+$('endedHomeBtn').onclick = () => { location.href = window.location.pathname; };
+
+socket.on('name-taken', () => {
+    alert('Участник с таким именем уже есть в комнате. Измените имя.');
+    location.href = window.location.pathname + '?room=' + encodeURIComponent(roomId);
+});
+
+// --- СКРИНШОТЫ ДЕМОНСТРАЦИИ (для содержания конференции) ---
+// Пока вы показываете экран, раз в 15 секунд сохраняется кадр, если картинка заметно изменилась
+const shotVideo = document.createElement('video');
+shotVideo.muted = true;
+shotVideo.playsInline = true;
+let shotTimer = null;
+let lastThumb = null;
+
+function startShots() {
+    stopShots();
+    shotVideo.srcObject = screenStream;
+    shotVideo.play().catch(() => {});
+    shotTimer = setInterval(takeShot, 15000);
+    setTimeout(takeShot, 2500);
+}
+function stopShots() {
+    clearInterval(shotTimer);
+    shotTimer = null;
+    shotVideo.srcObject = null;
+    lastThumb = null;
+}
+function takeShot() {
+    if (!screenStream || !shotVideo.videoWidth || !socket.connected) return;
+    const w = Math.min(1280, shotVideo.videoWidth);
+    const h = Math.round((w * shotVideo.videoHeight) / shotVideo.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(shotVideo, 0, 0, w, h);
+
+    // Маленькая копия: если кадр почти не изменился, снимок не нужен
+    const small = document.createElement('canvas');
+    small.width = 32;
+    small.height = 18;
+    small.getContext('2d').drawImage(canvas, 0, 0, 32, 18);
+    const pixels = small.getContext('2d').getImageData(0, 0, 32, 18).data;
+    const thumb = Array.from({ length: 32 * 18 }, (_, i) => (pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 3);
+    if (lastThumb) {
+        const diff = thumb.reduce((sum, v, i) => sum + Math.abs(v - lastThumb[i]), 0) / thumb.length;
+        if (diff < 3) return;
+    }
+    lastThumb = thumb;
+
+    let quality = 0.6;
+    let data = canvas.toDataURL('image/jpeg', quality);
+    while (data.length > 650000 && quality > 0.3) data = canvas.toDataURL('image/jpeg', (quality -= 0.1));
+    if (data.length <= 650000) socket.emit('screenshot', data);
+}
+
 // --- ПРОЧЕЕ ---
 copyLinkBtn.onclick = () => {
     navigator.clipboard.writeText(window.location.href).then(() => {
@@ -1372,6 +1600,10 @@ copyLinkBtn.onclick = () => {
 };
 
 leaveBtn.onclick = async () => {
+    if (iAmHost) {
+        if (confirm('Завершить конференцию для всех? Войти в эту комнату снова будет нельзя.')) socket.emit('end-conference');
+        return;
+    }
     const wasRecording = Boolean(recording);
     await stopRecording();
     // Даём браузеру начать скачивание, прежде чем уйти со страницы
@@ -1405,16 +1637,17 @@ chatInput.addEventListener('keydown', (e) => {
 });
 
 // Только textContent: чужой текст не должен выполняться как HTML
-function renderMessage({ senderName, message, time }, mine) {
-    const div = el('div', 'message ' + (mine ? 'my-msg' : 'other-msg'), chatBox);
-    const stamp = time ? new Date(time).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
-    if (!mine) {
-        const head = el('span', 'msg-name', div);
-        head.textContent = senderName;
-        if (stamp) el('span', 'msg-time', head).textContent = ' ' + stamp;
+// Подряд идущие сообщения одного автора не подписываются
+function renderMessage({ author, senderName, message, time }, mine) {
+    const cont = chatBox.lastElementChild?.dataset.author === author;
+    const div = el('div', 'message ' + (mine ? 'my-msg' : 'other-msg') + (cont ? ' cont' : ''), chatBox);
+    div.dataset.author = author;
+    if (!cont) {
+        const head = el('div', 'msg-head', div);
+        el('span', 'msg-name', head).textContent = mine ? 'Вы' : senderName;
+        if (time) el('span', 'msg-time', head).textContent = new Date(time).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
     }
-    div.appendChild(document.createTextNode(message));
-    if (mine && stamp) el('span', 'msg-time my', div).textContent = stamp;
+    el('div', 'msg-text', div).textContent = message;
     chatBox.scrollTop = chatBox.scrollHeight;
 }
 
@@ -1424,9 +1657,9 @@ socket.on('chat-history', (list) => {
     list.forEach((m) => renderMessage(m, m.own));
 });
 
-socket.on('chat-message', ({ sender, senderName, message, time }) => {
+socket.on('chat-message', ({ sender, author, senderName, message, time }) => {
     const mine = sender === socket.id;
-    renderMessage({ senderName, message, time }, mine);
+    renderMessage({ author, senderName, message, time }, mine);
     if (!mine && (!chatPanel.classList.contains('open') || document.hidden)) notifyMessage(senderName, message);
 });
 

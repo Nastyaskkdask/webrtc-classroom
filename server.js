@@ -1,19 +1,83 @@
 const express = require('express');
 const http = require('http');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const path = require('path');
 const asr = require('./asr');
+const summary = require('./summary');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+// Больше стандартного 1 МБ: сюда приходят скриншоты демонстраций
+const io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 2e6 });
 
 app.use(express.static(path.join(__dirname, 'public')));
 
-// STUN/TURN-серверы. Свой TURN задаётся переменными окружения:
-// TURN_URLS (через запятую), TURN_USERNAME, TURN_CREDENTIAL.
-// Без них используется прежний публичный Open Relay (работа не гарантирована).
-app.get('/ice-config', (req, res) => {
+// STUN/TURN-серверы. Варианты по порядку:
+// 0) Metered Open Relay (бесплатно 20 ГБ в месяц): METERED_APP (имя приложения) и METERED_API_KEY.
+// 1) Cloudflare TURN: переменные CLOUDFLARE_TURN_KEY_ID и CLOUDFLARE_TURN_API_TOKEN.
+//    Временные пароли выдаёт Cloudflare, сервер сам обновляет их раз в несколько часов.
+// 2) Свой TURN: TURN_URLS (через запятую), TURN_USERNAME, TURN_CREDENTIAL.
+// 3) Без переменных: публичный Open Relay (работа не гарантирована).
+const CF_API = process.env.CLOUDFLARE_TURN_API || 'https://rtc.live.cloudflare.com';
+const CF_TTL = 24 * 3600; // пароль живёт сутки, обновляем каждые 6 часов
+let cloudflareCache = null; // { iceServers, refreshAt }
+let cloudflarePending = null;
+
+async function cloudflareIceServers() {
+  const { CLOUDFLARE_TURN_KEY_ID: keyId, CLOUDFLARE_TURN_API_TOKEN: token } = process.env;
+  if (!keyId || !token) return null;
+  if (cloudflareCache && Date.now() < cloudflareCache.refreshAt) return cloudflareCache.iceServers;
+  cloudflarePending ||= (async () => {
+    try {
+      const response = await fetch(`${CF_API}/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: CF_TTL }),
+      });
+      if (!response.ok) throw new Error(`Cloudflare ответил ${response.status}`);
+      const { iceServers } = await response.json();
+      if (!Array.isArray(iceServers) || !iceServers.length) throw new Error('пустой ответ Cloudflare');
+      cloudflareCache = { iceServers, refreshAt: Date.now() + 6 * 3600 * 1000 };
+      console.log('TURN: получены временные пароли Cloudflare');
+      return iceServers;
+    } catch (error) {
+      console.error('Cloudflare TURN недоступен:', error.message);
+      // Пока старые пароли ещё действуют, продолжаем выдавать их
+      return cloudflareCache && Date.now() < cloudflareCache.refreshAt + (CF_TTL - 6 * 3600) * 1000 ? cloudflareCache.iceServers : null;
+    } finally {
+      cloudflarePending = null;
+    }
+  })();
+  return cloudflarePending;
+}
+
+let meteredCache = null; // { iceServers, refreshAt }
+async function meteredIceServers() {
+  const { METERED_APP: app, METERED_API_KEY: key } = process.env;
+  if (!app || !key) return null;
+  if (meteredCache && Date.now() < meteredCache.refreshAt) return meteredCache.iceServers;
+  try {
+    const base = process.env.METERED_API_URL || `https://${encodeURIComponent(app)}.metered.live`;
+    const response = await fetch(`${base}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`);
+    if (!response.ok) throw new Error(`Metered ответил ${response.status}`);
+    const data = await response.json();
+    const iceServers = Array.isArray(data) ? data : data.iceServers;
+    if (!Array.isArray(iceServers) || !iceServers.length) throw new Error('пустой ответ Metered');
+    meteredCache = { iceServers, refreshAt: Date.now() + 6 * 3600 * 1000 };
+    console.log('TURN: получены данные Metered');
+    return iceServers;
+  } catch (error) {
+    console.error('Metered TURN недоступен:', error.message);
+    return meteredCache?.iceServers || null;
+  }
+}
+
+app.get('/ice-config', async (req, res) => {
+  const metered = await meteredIceServers();
+  if (metered) return res.json({ iceServers: metered });
+  const cloudflare = await cloudflareIceServers();
+  if (cloudflare) return res.json({ iceServers: cloudflare });
   const {
     TURN_URLS = 'turn:openrelay.metered.ca:80,turn:openrelay.metered.ca:443',
     TURN_USERNAME = 'openrelayproject',
@@ -32,42 +96,96 @@ app.get('/ice-config', (req, res) => {
 });
 
 const CHAT_HISTORY_LIMIT = 200;
+const SUBS_HISTORY_LIMIT = 200;
+const TRANSCRIPT_LIMIT = 6000;
+const SHOTS_LIMIT = 60;
 const AVATAR_COUNT = 12; // 0 — буква имени, остальные — значки из клиента
+const SALT = crypto.randomBytes(8).toString('hex');
 
 // roomId -> {
-//   users: Map(socket.id -> { name, clientId, avatar, isMuted, isSharing, isRecording, isHost, isHandRaised }),
-//   hostKey, chat: [], banned: Set(clientId), log: [{ clientId, name, joined, left }]
+//   users: Map(socket.id -> { name, clientId, avatar, avatarImg, isMuted, isSharing, isRecording, isHost, micDenied, wantsSubtitles }),
+//   hostKey, chat: [], subs: [], transcript: [], shots: [], banned: Set(clientId), denied: Set(clientId),
+//   log: [{ clientId, name, joined, left, socketId }], startedAt
 // }
 const rooms = new Map();
+// Завершённые конференции: roomId -> { endedAt, status: 'pending' | 'ready', html }
+const closedRooms = new Map();
+const CLOSED_TTL = 24 * 3600 * 1000;
 
-const publicUser = ({ clientId, ...user }) => user; // clientId наружу не отдаём
-
+const publicUser = ({ clientId, wantsSubtitles, ...user }) => user; // clientId наружу не отдаём
 const usersOf = (roomId) => rooms.get(roomId)?.users || new Map();
-
-// Расшифровка идёт, пока кто-то записывает или включил субтитры.
-const recorderIds = (roomId) =>
-  [...usersOf(roomId)].filter(([, user]) => user.isRecording).map(([id]) => id);
+const normalize = (name) => String(name).trim().toLowerCase();
+const authorKey = (roomId, clientId) =>
+  crypto.createHash('sha256').update(SALT + roomId + clientId).digest('hex').slice(0, 12);
 const subtitleIds = (roomId) =>
   [...usersOf(roomId)].filter(([, user]) => user.wantsSubtitles).map(([id]) => id);
-const transcriptNeeded = (roomId) => recorderIds(roomId).length + subtitleIds(roomId).length > 0;
 
-// Сообщает участникам, нужно ли присылать звук для расшифровки
-async function announceTranscription(roomId, target = io.to(roomId)) {
-  if (transcriptNeeded(roomId) && !asr.isReady()) {
-    try {
-      await asr.load();
-    } catch (error) {
-      console.error('Распознавание речи недоступно:', error.message);
-      [...recorderIds(roomId), ...subtitleIds(roomId)].forEach((id) => io.to(id).emit('transcript-unavailable'));
-    }
-  }
-  target.emit('transcribe', asr.isReady() && transcriptNeeded(roomId));
+const cleanName = (value) => String(value || 'Участник').trim().slice(0, 40) || 'Участник';
+const nameTaken = (roomId, name, exceptClientId) =>
+  [...usersOf(roomId).values()].some((u) => normalize(u.name) === normalize(name) && u.clientId !== exceptClientId);
+
+// Проверка перед входом: имя свободно и комната не завершена
+app.get('/check-name', (req, res) => {
+  const roomId = String(req.query.room || '').slice(0, 32);
+  const name = cleanName(req.query.name);
+  const client = String(req.query.client || '').slice(0, 64);
+  res.json({ closed: closedRooms.has(roomId), taken: nameTaken(roomId, name, client) });
+});
+
+app.get('/summary/:roomId/status', (req, res) => {
+  const room = closedRooms.get(req.params.roomId);
+  res.json({ status: room ? room.status : 'none' });
+});
+app.get('/summary/:roomId', (req, res) => {
+  const room = closedRooms.get(req.params.roomId);
+  if (!room || room.status !== 'ready') return res.status(404).send('Содержание ещё не готово');
+  const stamp = new Date(room.endedAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  const name = encodeURIComponent(`Содержание конференции ${req.params.roomId} ${stamp}.html`);
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename*=UTF-8''${name}`);
+  res.send(room.html);
+});
+
+setInterval(() => {
+  for (const [id, room] of closedRooms) if (Date.now() - room.endedAt > CLOSED_TTL) closedRooms.delete(id);
+}, 3600 * 1000).unref();
+
+// Расшифровка идёт всегда, пока модель готова: она нужна и для субтитров, и для содержания
+function announceTranscription(target) {
+  target.emit('transcribe', asr.isReady());
 }
 
 // Дочитывает незаконченную фразу участника
 function flushSpeech(socket) {
   clearTimeout(socket.data.idleTimer);
-  socket.data.speaker?.flush();
+  return socket.data.speaker?.flush();
+}
+
+async function endConference(roomId) {
+  const r = rooms.get(roomId);
+  if (!r) return;
+  const endedAt = Date.now();
+  const entry = { endedAt, status: 'pending', html: null };
+  closedRooms.set(roomId, entry);
+  rooms.delete(roomId);
+
+  const sockets = [...r.users.keys()].map((id) => io.sockets.sockets.get(id)).filter(Boolean);
+  // Дочитываем последние фразы до того, как составлять содержание
+  await Promise.all(sockets.map((s) => flushSpeech(s)).filter(Boolean)).catch(() => {});
+  const participants = [...new Set(r.log.map((e) => e.name))];
+  io.to(roomId).emit('conference-ended');
+  sockets.forEach((s) => { s.data.roomId = undefined; s.leave(roomId); });
+
+  try {
+    entry.html = await summary.build({
+      roomId, startedAt: r.startedAt, endedAt, transcript: r.transcript, shots: r.shots, participants,
+    });
+  } catch (error) {
+    console.error('Содержание:', error);
+    entry.html = '<!DOCTYPE html><meta charset="utf-8"><p>Не удалось создать содержание.</p>';
+  }
+  entry.status = 'ready';
+  sockets.forEach((s) => s.emit('summary-ready'));
 }
 
 io.on('connection', (socket) => {
@@ -75,10 +193,19 @@ io.on('connection', (socket) => {
   // Пользователь текущего сокета (или undefined, если он ещё не вошёл)
   const me = () => room()?.users.get(socket.id);
   const isHost = () => Boolean(me()?.isHost);
+  const setState = (id, patch) => {
+    Object.assign(usersOf(socket.data.roomId).get(id) || {}, patch);
+    io.to(socket.data.roomId).emit('user-state', { id, ...patch });
+  };
 
   socket.on('join', (data) => {
     const roomId = String(data?.roomId || '').slice(0, 32);
     if (!roomId || socket.data.roomId) return;
+
+    if (closedRooms.has(roomId)) {
+      socket.emit('room-closed', { status: closedRooms.get(roomId).status });
+      return;
+    }
 
     const clientId = String(data.clientId || socket.id).slice(0, 64);
     if (rooms.get(roomId)?.banned.has(clientId)) {
@@ -86,12 +213,31 @@ io.on('connection', (socket) => {
       return;
     }
 
+    const name = cleanName(data.userName);
+    if (nameTaken(roomId, name, clientId)) {
+      socket.emit('name-taken');
+      return;
+    }
+
     if (!rooms.has(roomId)) {
-      rooms.set(roomId, { users: new Map(), hostKey: null, chat: [], banned: new Set(), log: [] });
+      rooms.set(roomId, {
+        users: new Map(), hostKey: null, chat: [], subs: [], transcript: [], shots: [],
+        banned: new Set(), denied: new Set(), log: [], startedAt: Date.now(),
+      });
     }
     const r = rooms.get(roomId);
 
-    // Ведущий — тот, кто первым создал комнату; потом его узнаём по ключу из браузера
+    // Тот же человек вернулся (обрыв сети), а старое соединение ещё не закрылось: заменяем его
+    for (const [id, u] of r.users) {
+      if (u.clientId === clientId) {
+        const old = io.sockets.sockets.get(id);
+        if (old) { old.data.replaced = true; old.disconnect(true); }
+        r.users.delete(id);
+        io.to(roomId).emit('user-left', id);
+      }
+    }
+
+    // Ведущий — тот, кто создал комнату; потом его узнаём по ключу из браузера
     const hostKey = String(data.hostKey || '').slice(0, 64);
     const hostPresent = [...r.users.values()].some((u) => u.isHost);
     let host = false;
@@ -101,23 +247,27 @@ io.on('connection', (socket) => {
     }
 
     const avatar = Number.isInteger(data.avatar) && data.avatar >= 0 && data.avatar < AVATAR_COUNT ? data.avatar : 0;
+    const avatarImg = typeof data.avatarImg === 'string' && data.avatarImg.length < 60000
+      && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data.avatarImg) ? data.avatarImg : null;
     const user = {
-      name: String(data.userName || 'Участник').slice(0, 40),
+      name,
       clientId,
       avatar,
-      isMuted: data.isMuted !== false,
+      avatarImg,
+      isMuted: true,
       isSharing: Boolean(data.isSharing),
       isRecording: Boolean(data.isRecording),
-      isHandRaised: Boolean(data.isHandRaised),
       isHost: host,
+      micDenied: !host && r.denied.has(clientId),
       wantsSubtitles: false,
     };
 
     // Новичок получает тех, кто уже в комнате, вместе с их состоянием
     socket.emit('room-users', Object.fromEntries([...r.users].map(([id, u]) => [id, publicUser(u)])));
     // История чата: для каждого помечаем свои сообщения
-    socket.emit('chat-history', r.chat.map((m) => ({ ...m, clientId: undefined, own: m.clientId === clientId })));
-    socket.emit('role', { isHost: host });
+    socket.emit('chat-history', r.chat.map(({ clientId: author, ...m }) => ({ ...m, own: author === clientId })));
+    socket.emit('subs-history', r.subs);
+    socket.emit('role', { isHost: host, micDenied: user.micDenied });
 
     r.users.set(socket.id, user);
     socket.data.roomId = roomId;
@@ -125,53 +275,77 @@ io.on('connection', (socket) => {
     socket.join(roomId);
     r.log.push({ clientId, name: user.name, joined: Date.now(), left: null, socketId: socket.id });
     socket.to(roomId).emit('user-joined', { id: socket.id, ...publicUser(user) });
-    announceTranscription(roomId, user.isRecording ? io.to(roomId) : socket);
+    announceTranscription(socket);
   });
 
-  // Общая обработка изменений состояния: микрофон, демонстрация, запись, рука
+  // Общая обработка изменений состояния: демонстрация, запись
   const updateState = (key, value) => {
     const user = me();
     if (!user) return;
     user[key] = Boolean(value);
     socket.to(socket.data.roomId).emit('user-state', { id: socket.id, [key]: user[key] });
   };
-  socket.on('toggle-mute', (isMuted) => updateState('isMuted', isMuted));
-  socket.on('screen-state', (isSharing) => updateState('isSharing', isSharing));
-  socket.on('hand-state', (raised) => updateState('isHandRaised', raised));
-  socket.on('recording-state', (isRecording) => {
-    updateState('isRecording', isRecording);
-    if (me()) announceTranscription(socket.data.roomId);
-  });
-  socket.on('subtitles-state', (wants) => {
+  socket.on('toggle-mute', (isMuted) => {
     const user = me();
     if (!user) return;
-    user.wantsSubtitles = Boolean(wants);
-    announceTranscription(socket.data.roomId);
+    // Тому, кому ведущий запретил микрофон, включить его нельзя
+    if (!isMuted && user.micDenied) return socket.emit('force-mute');
+    updateState('isMuted', isMuted);
+  });
+  socket.on('screen-state', (isSharing) => updateState('isSharing', isSharing));
+  socket.on('recording-state', (isRecording) => updateState('isRecording', isRecording));
+  socket.on('subtitles-state', (wants) => {
+    const user = me();
+    if (user) user.wantsSubtitles = Boolean(wants);
   });
 
   // --- Действия ведущего ---
-  socket.on('force-mute', (targetId) => {
-    if (!isHost() || !usersOf(socket.data.roomId).has(targetId) || targetId === socket.id) return;
-    io.to(targetId).emit('force-mute');
+  const target = (id) => {
+    const user = usersOf(socket.data.roomId).get(id);
+    return isHost() && user && id !== socket.id && !user.isHost ? user : null;
+  };
+  // Выключить микрофон можно только тому, у кого он включён; после этого включить его можно только с разрешения
+  socket.on('force-mute', (id) => {
+    const user = target(id);
+    if (!user || user.isMuted) return;
+    room().denied.add(user.clientId);
+    setState(id, { micDenied: true, isMuted: true });
+    io.to(id).emit('force-mute');
   });
   socket.on('mute-all', () => {
     if (!isHost()) return;
-    socket.to(socket.data.roomId).emit('force-mute');
+    for (const [id, user] of room().users) {
+      if (user.isHost) continue;
+      room().denied.add(user.clientId);
+      setState(id, { micDenied: true, isMuted: true });
+      io.to(id).emit('force-mute');
+    }
   });
-  socket.on('lower-hand', (targetId) => {
-    const target = usersOf(socket.data.roomId).get(targetId);
-    if (!isHost() || !target) return;
-    target.isHandRaised = false;
-    io.to(socket.data.roomId).emit('user-state', { id: targetId, isHandRaised: false });
-    io.to(targetId).emit('hand-lowered');
+  socket.on('allow-mic', (id) => {
+    const user = target(id);
+    if (!user || !user.micDenied) return;
+    room().denied.delete(user.clientId);
+    setState(id, { micDenied: false });
+    io.to(id).emit('mic-allowed');
   });
-  socket.on('kick', (targetId) => {
-    const r = room();
-    const target = r?.users.get(targetId);
-    if (!isHost() || !target || targetId === socket.id) return;
-    r.banned.add(target.clientId);
-    io.to(targetId).emit('kicked');
-    io.sockets.sockets.get(targetId)?.disconnect(true);
+  socket.on('allow-all', () => {
+    if (!isHost()) return;
+    for (const [id, user] of room().users) {
+      if (!user.micDenied) continue;
+      room().denied.delete(user.clientId);
+      setState(id, { micDenied: false });
+      io.to(id).emit('mic-allowed');
+    }
+  });
+  socket.on('kick', (id) => {
+    const user = target(id);
+    if (!user) return;
+    room().banned.add(user.clientId);
+    io.to(id).emit('kicked');
+    io.sockets.sockets.get(id)?.disconnect(true);
+  });
+  socket.on('end-conference', () => {
+    if (isHost()) endConference(socket.data.roomId);
   });
   // Журнал посещаемости (только ведущему)
   socket.on('attendance', (done) => {
@@ -181,23 +355,37 @@ io.on('connection', (socket) => {
     done(r.log.map(({ name, joined, left }) => ({ name, joined, left })));
   });
 
+  // Скриншот чужой демонстрации для содержания (шлёт тот, кто показывает экран)
+  socket.on('screenshot', (data) => {
+    const user = me();
+    const r = room();
+    if (!user || !r || !user.isSharing || typeof data !== 'string') return;
+    if (data.length > 700000 || !data.startsWith('data:image/jpeg;base64,')) return;
+    r.shots.push({ time: Date.now(), name: user.name, data });
+    // Больше лимита: оставляем каждый второй, чтобы снимки покрывали всю конференцию
+    if (r.shots.length > SHOTS_LIMIT) r.shots = r.shots.filter((_, i) => i % 2 === 0);
+  });
+
   // Звук микрофона участника: 16 бит, моно, 16 кГц
   socket.on('audio-chunk', (pcm) => {
     const user = me();
-    if (!user || !asr.isReady() || !transcriptNeeded(socket.data.roomId)) return;
+    if (!user || !asr.isReady()) return;
     if (!Buffer.isBuffer(pcm) || pcm.length > asr.SAMPLE_RATE * 2) return;
     const { roomId } = socket.data;
     socket.data.speaker ||= asr.createSpeaker(
       (text, startedAt) => {
-        const line = { id: socket.id, time: startedAt.getTime(), name: user.name, text };
-        const rec = recorderIds(roomId);
-        if (rec.length) io.to(rec).emit('transcript-line', line);
-        const subs = subtitleIds(roomId).filter((id) => !rec.includes(id));
-        if (subs.length) io.to(subs).emit('transcript-line', line);
+        const r = rooms.get(roomId);
+        if (!r) return;
+        const line = { id: socket.id, author: authorKey(roomId, user.clientId), time: (startedAt || new Date()).getTime(), name: user.name, text };
+        r.subs.push(line);
+        if (r.subs.length > SUBS_HISTORY_LIMIT) r.subs.shift();
+        r.transcript.push(line);
+        if (r.transcript.length > TRANSCRIPT_LIMIT) r.transcript.shift();
+        io.to(roomId).emit('transcript-line', line);
       },
       (text) => {
         const subs = subtitleIds(roomId);
-        if (subs.length) io.to(subs).emit('transcript-partial', { id: socket.id, name: user.name, text });
+        if (subs.length) io.to(subs).emit('transcript-partial', { id: socket.id, author: authorKey(roomId, user.clientId), name: user.name, text });
       }
     );
     socket.data.speaker.accept(pcm);
@@ -207,13 +395,15 @@ io.on('connection', (socket) => {
   });
 
   // Перед остановкой записи: отдаём все незаконченные фразы, затем подтверждаем
-  socket.on('transcript-finish', (done) => {
+  socket.on('transcript-finish', async (done) => {
     if (typeof done !== 'function') return;
     if (me()) {
+      const pending = [];
       for (const id of usersOf(socket.data.roomId).keys()) {
         const other = io.sockets.sockets.get(id);
-        if (other) flushSpeech(other);
+        if (other) pending.push(flushSpeech(other));
       }
+      await Promise.all(pending.filter(Boolean)).catch(() => {});
     }
     done();
   });
@@ -229,7 +419,7 @@ io.on('connection', (socket) => {
     const message = String(text || '').trim().slice(0, 2000);
     if (!user || !message) return;
     const r = room();
-    const entry = { sender: socket.id, senderName: user.name, message, time: Date.now() };
+    const entry = { sender: socket.id, author: authorKey(socket.data.roomId, user.clientId), senderName: user.name, message, time: Date.now() };
     r.chat.push({ ...entry, clientId: user.clientId });
     if (r.chat.length > CHAT_HISTORY_LIMIT) r.chat.shift();
     io.to(socket.data.roomId).emit('chat-message', entry);
@@ -238,19 +428,21 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {
     const { roomId } = socket.data;
     const r = rooms.get(roomId);
-    if (!r) return;
+    if (!r || socket.data.replaced) return;
     flushSpeech(socket);
     const entry = r.log.find((e) => e.socketId === socket.id);
     if (entry) entry.left = Date.now();
     r.users.delete(socket.id);
     socket.to(roomId).emit('user-left', socket.id);
     if (r.users.size === 0) rooms.delete(roomId);
-    else announceTranscription(roomId);
   });
 });
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`Сервер запущен на порту ${PORT}`));
 
-// Модель загружаем сразу, чтобы расшифровка была готова к первой записи
-asr.load().catch((error) => console.error('Распознавание речи недоступно:', error.message));
+// Модель загружаем сразу, чтобы расшифровка была готова к первому разговору
+cloudflareIceServers().catch(() => {}); // получаем пароли заранее
+asr.load()
+  .then(() => io.emit('transcribe', true))
+  .catch((error) => console.error('Распознавание речи недоступно:', error.message));
