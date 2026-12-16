@@ -200,6 +200,7 @@ io.on('connection', (socket) => {
   };
 
   socket.on('join', (data) => {
+    data = data && typeof data === 'object' ? data : {};
     const roomId = String(data?.roomId || '').slice(0, 32);
     if (!roomId || socket.data.roomId) return;
 
