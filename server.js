@@ -4,13 +4,11 @@ const crypto = require('crypto');
 const { Server } = require('socket.io');
 const path = require('path');
 const asr = require('./asr');
-const summary = require('./summary');
 const { decodeAdpcm } = require('./adpcm');
 
 const app = express();
 const server = http.createServer(app);
-// Больше стандартного 1 МБ: сюда приходят скриншоты демонстраций
-const io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 2e6 });
+const io = new Server(server, { cors: { origin: '*' } });
 
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -115,18 +113,16 @@ app.get('/ice-config', async (req, res) => {
 
 const CHAT_HISTORY_LIMIT = 200;
 const SUBS_HISTORY_LIMIT = 200;
-const TRANSCRIPT_LIMIT = 6000;
-const SHOTS_LIMIT = 60;
 const AVATAR_COUNT = 12; // 0 — буква имени, остальные — значки из клиента
 const SALT = crypto.randomBytes(8).toString('hex');
 
 // roomId -> {
 //   users: Map(socket.id -> { name, clientId, avatar, avatarImg, isMuted, isSharing, isRecording, isHost, micDenied, wantsSubtitles }),
-//   hostKey, chat: [], subs: [], transcript: [], shots: [], banned: Set(clientId), denied: Set(clientId),
+//   hostKey, chat: [], subs: [], banned: Set(clientId), denied: Set(clientId),
 //   log: [{ clientId, name, joined, left, socketId }], startedAt
 // }
 const rooms = new Map();
-// Завершённые конференции: roomId -> { endedAt, status: 'pending' | 'ready', html }
+// Завершённые конференции: roomId -> время завершения. Войти в них снова нельзя
 const closedRooms = new Map();
 const CLOSED_TTL = 24 * 3600 * 1000;
 
@@ -150,25 +146,11 @@ app.get('/check-name', (req, res) => {
   res.json({ closed: closedRooms.has(roomId), taken: nameTaken(roomId, name, client) });
 });
 
-app.get('/summary/:roomId/status', (req, res) => {
-  const room = closedRooms.get(req.params.roomId);
-  res.json({ status: room ? room.status : 'none' });
-});
-app.get('/summary/:roomId', (req, res) => {
-  const room = closedRooms.get(req.params.roomId);
-  if (!room || room.status !== 'ready') return res.status(404).send('Содержание ещё не готово');
-  const stamp = new Date(room.endedAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' });
-  const name = encodeURIComponent(`Содержание конференции ${req.params.roomId} ${stamp}.html`);
-  res.set('Content-Type', 'text/html; charset=utf-8');
-  res.set('Content-Disposition', `attachment; filename*=UTF-8''${name}`);
-  res.send(room.html);
-});
-
 setInterval(() => {
-  for (const [id, room] of closedRooms) if (Date.now() - room.endedAt > CLOSED_TTL) closedRooms.delete(id);
+  for (const [id, endedAt] of closedRooms) if (Date.now() - endedAt > CLOSED_TTL) closedRooms.delete(id);
 }, 3600 * 1000).unref();
 
-// Расшифровка идёт всегда, пока модель готова: она нужна и для субтитров, и для содержания
+// Расшифровка идёт всегда, пока модель готова: она нужна для субтитров и записи
 function announceTranscription(target) {
   target.emit('transcribe', asr.isReady());
 }
@@ -182,29 +164,15 @@ function flushSpeech(socket) {
 async function endConference(roomId) {
   const r = rooms.get(roomId);
   if (!r || closedRooms.has(roomId)) return;
-  const endedAt = Date.now();
-  const entry = { endedAt, status: 'pending', html: null };
-  closedRooms.set(roomId, entry);
+  closedRooms.set(roomId, Date.now());
 
   const sockets = [...r.users.keys()].map((id) => io.sockets.sockets.get(id)).filter(Boolean);
-  // Дочитываем последние фразы до того, как составлять содержание
+  // Дочитываем последние фразы, чтобы они успели попасть в субтитры
   await Promise.all(sockets.map((s) => flushSpeech(s)).filter(Boolean)).catch(() => {});
   // Не удаляем комнату до завершения ASR: последние фразы записываются через rooms.get().
   rooms.delete(roomId);
-  const participants = [...new Set(r.log.map((e) => e.name))];
   io.to(roomId).emit('conference-ended');
   sockets.forEach((s) => { s.data.roomId = undefined; s.leave(roomId); });
-
-  try {
-    entry.html = await summary.build({
-      roomId, startedAt: r.startedAt, endedAt, transcript: r.transcript, shots: r.shots, participants,
-    });
-  } catch (error) {
-    console.error('Содержание:', error);
-    entry.html = '<!DOCTYPE html><meta charset="utf-8"><p>Не удалось создать содержание.</p>';
-  }
-  entry.status = 'ready';
-  sockets.forEach((s) => s.emit('summary-ready'));
 }
 
 io.on('connection', (socket) => {
@@ -223,7 +191,7 @@ io.on('connection', (socket) => {
     if (!roomId || socket.data.roomId) return;
 
     if (closedRooms.has(roomId)) {
-      socket.emit('room-closed', { status: closedRooms.get(roomId).status });
+      socket.emit('room-closed');
       return;
     }
 
@@ -241,7 +209,7 @@ io.on('connection', (socket) => {
 
     if (!rooms.has(roomId)) {
       rooms.set(roomId, {
-        users: new Map(), hostKey: null, chat: [], subs: [], transcript: [], shots: [],
+        users: new Map(), hostKey: null, chat: [], subs: [],
         banned: new Set(), denied: new Set(), log: [], startedAt: Date.now(),
       });
     }
@@ -381,18 +349,6 @@ io.on('connection', (socket) => {
     done(r.log.map(({ name, joined, left }) => ({ name, joined, left })));
   });
 
-  // Скриншот чужой демонстрации для содержания (шлёт тот, кто показывает экран)
-  socket.on('screenshot', (data) => {
-    const user = me();
-    const r = room();
-    if (!user || !r || !user.isSharing || typeof data !== 'string') return;
-    // Строгая проверка base64 исключает HTML/JS-инъекцию в экспортируемое содержание.
-    if (data.length > 700000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) return;
-    r.shots.push({ time: Date.now(), name: user.name, data });
-    // Больше лимита: оставляем каждый второй, чтобы снимки покрывали всю конференцию
-    if (r.shots.length > SHOTS_LIMIT) r.shots = r.shots.filter((_, i) => i % 2 === 0);
-  });
-
   // Звук микрофона участника: 16 кГц, моно, сжат в IMA ADPCM (вчетверо меньше PCM)
   socket.on('audio-adpcm', (packet) => {
     const user = me();
@@ -407,8 +363,6 @@ io.on('connection', (socket) => {
         const line = { id: socket.id, phrase, author: authorKey(roomId, user.clientId), time: (startedAt || new Date()).getTime(), name: user.name, text };
         r.subs.push(line);
         if (r.subs.length > SUBS_HISTORY_LIMIT) r.subs.shift();
-        r.transcript.push(line);
-        if (r.transcript.length > TRANSCRIPT_LIMIT) r.transcript.shift();
         io.to(roomId).emit('transcript-line', line);
       },
       (text, phrase) => {

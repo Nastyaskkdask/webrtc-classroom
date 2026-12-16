@@ -28,7 +28,6 @@ const photoInput = $('photoInput');
 const nameError = $('nameError');
 const roomError = $('roomError');
 const endedScreen = $('ended-screen');
-const summaryBtn = $('summaryBtn');
 const hostBtn = $('hostBtn');
 const hostMenu = $('host-menu');
 const micSelect = $('micSelect');
@@ -1207,7 +1206,6 @@ function stopScreenShare() {
     sendScreenTrack();
     setSharing(MY_ID, false);
     socket.emit('screen-state', false);
-    stopShots();
 }
 
 screenBtn.onclick = async () => {
@@ -1230,7 +1228,6 @@ screenBtn.onclick = async () => {
         sendScreenTrack();
         setSharing(MY_ID, true);
         socket.emit('screen-state', true);
-        startShots();
     } catch (err) {
         console.error('Ошибка захвата экрана:', err);
     } finally {
@@ -1332,7 +1329,7 @@ async function updateSpeechCapture() {
 
 socket.on('transcribe', (on) => {
     // Предупреждаем участников, что речь распознаётся
-    if (on && !wantSpeech && joined) showToast('● В комнате ведётся расшифровка речи: она нужна для субтитров и содержания конференции');
+    if (on && !wantSpeech && joined) showToast('● В комнате ведётся расшифровка речи: она нужна для субтитров и записи');
     wantSpeech = on;
     updateSpeechCapture().catch((e) => console.error('Расшифровка:', e));
 });
@@ -1664,16 +1661,8 @@ window.addEventListener('beforeunload', (e) => {
     if (recording) e.preventDefault();
 });
 
-// --- ЗАВЕРШЕНИЕ КОНФЕРЕНЦИИ И СОДЕРЖАНИЕ ---
+// --- ЗАВЕРШЕНИЕ КОНФЕРЕНЦИИ ---
 let ended = false;
-let summaryTimer;
-
-function enableSummary() {
-    clearInterval(summaryTimer);
-    summaryBtn.disabled = false;
-    summaryBtn.textContent = '⬇ Скачать содержание';
-    summaryBtn.onclick = () => { location.href = '/summary/' + encodeURIComponent(roomId); };
-}
 
 function showEnded(text) {
     ended = true;
@@ -1681,29 +1670,18 @@ function showEnded(text) {
     connBanner.classList.remove('show');
     if (text) $('endedText').textContent = text;
     endedScreen.classList.remove('hidden');
-    clearInterval(summaryTimer);
-    const check = async () => {
-        try {
-            const { status } = await (await fetch('/summary/' + encodeURIComponent(roomId) + '/status')).json();
-            if (status === 'ready') enableSummary();
-        } catch (e) { /* повторим */ }
-    };
-    summaryTimer = setInterval(check, 3000);
-    check();
 }
 
 socket.on('conference-ended', async () => {
     if (ended) return;
     ended = true;
     try { await stopRecording(); } catch (e) { console.error(e); }
-    stopShots();
     peers.forEach(({ pc }) => pc.close());
     peers.clear();
     screenStream?.getTracks().forEach((t) => t.stop());
     localStream?.getTracks().forEach((t) => t.stop());
     showEnded(iAmHost ? 'Вы завершили конференцию. Войти в эту комнату больше нельзя.' : 'Ведущий завершил конференцию. Войти в эту комнату больше нельзя.');
 });
-socket.on('summary-ready', enableSummary);
 socket.on('room-closed', () => showEnded('Эта конференция уже завершена.'));
 $('endedHomeBtn').onclick = () => { location.href = window.location.pathname; };
 
@@ -1711,56 +1689,6 @@ socket.on('name-taken', () => {
     alert('Участник с таким именем уже есть в комнате. Измените имя.');
     location.href = window.location.pathname + '?room=' + encodeURIComponent(roomId);
 });
-
-// --- СКРИНШОТЫ ДЕМОНСТРАЦИИ (для содержания конференции) ---
-// Пока вы показываете экран, раз в 15 секунд сохраняется кадр, если картинка заметно изменилась
-const shotVideo = document.createElement('video');
-shotVideo.muted = true;
-shotVideo.playsInline = true;
-let shotTimer = null;
-let lastThumb = null;
-
-function startShots() {
-    stopShots();
-    shotVideo.srcObject = screenStream;
-    shotVideo.play().catch(() => {});
-    shotTimer = setInterval(takeShot, 15000);
-    setTimeout(takeShot, 2500);
-}
-function stopShots() {
-    clearInterval(shotTimer);
-    shotTimer = null;
-    shotVideo.srcObject = null;
-    lastThumb = null;
-}
-function takeShot() {
-    if (!screenStream || !shotVideo.videoWidth || !socket.connected) return;
-    const w = Math.min(1024, shotVideo.videoWidth);
-    const h = Math.round((w * shotVideo.videoHeight) / shotVideo.videoWidth);
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(shotVideo, 0, 0, w, h);
-
-    // Маленькая копия: если кадр почти не изменился, снимок не нужен
-    const small = document.createElement('canvas');
-    small.width = 32;
-    small.height = 18;
-    small.getContext('2d').drawImage(canvas, 0, 0, 32, 18);
-    const pixels = small.getContext('2d').getImageData(0, 0, 32, 18).data;
-    const thumb = Array.from({ length: 32 * 18 }, (_, i) => (pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 3);
-    if (lastThumb) {
-        const diff = thumb.reduce((sum, v, i) => sum + Math.abs(v - lastThumb[i]), 0) / thumb.length;
-        if (diff < 3) return;
-    }
-    lastThumb = thumb;
-
-    let quality = 0.55;
-    let data = canvas.toDataURL('image/jpeg', quality);
-    while (data.length > 200000 && quality > 0.25) data = canvas.toDataURL('image/jpeg', (quality -= 0.1));
-    if (data.length <= 650000 && socket.io.engine.writeBuffer.length < 10) socket.emit('screenshot', data);
-}
 
 // --- ПРОЧЕЕ ---
 copyLinkBtn.onclick = () => {
