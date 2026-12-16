@@ -1166,6 +1166,7 @@ registerProcessor('pcm16', class extends AudioWorkletProcessor {
 });`;
 
 let speechNode = null;
+let speechSilence = null;
 let workletReady = null;
 let wantSpeech = false;
 
@@ -1177,7 +1178,11 @@ async function updateSpeechCapture() {
 
     // Пока модуль грузился, состояние могло измениться
     if (wantSpeech && !speechNode) {
-        speechNode = new AudioWorkletNode(audioContext, 'pcm16', { numberOfOutputs: 0 });
+        speechNode = new AudioWorkletNode(audioContext, 'pcm16', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+        speechSilence = audioContext.createGain();
+        speechSilence.gain.value = 0;
+        speechNode.connect(speechSilence);
+        speechSilence.connect(audioContext.destination);
         speechNode.port.onmessage = ({ data }) => {
             const micOn = localStream.getAudioTracks()[0].enabled;
             if (wantSpeech && micOn && socket.connected) socket.emit('audio-chunk', data);
@@ -1185,7 +1190,10 @@ async function updateSpeechCapture() {
         source.connect(speechNode);
     } else if (!wantSpeech && speechNode) {
         source.disconnect(speechNode);
+        speechNode.disconnect();
+        speechSilence?.disconnect();
         speechNode = null;
+        speechSilence = null;
     }
 }
 
