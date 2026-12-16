@@ -24,7 +24,7 @@ function pickShots(shots, max = MAX_IMAGES) {
 }
 
 async function askModel({ transcriptText, shots }) {
-  const content = [{ type: 'text', text: `Расшифровка конференции (временные отметки нужны для сопоставления со скриншотами):\\n\\n${transcriptText}` }];
+  const content = [{ type: 'text', text: `Расшифровка конференции (временные отметки нужны для сопоставления со скриншотами):\n\n${transcriptText}` }];
   shots.forEach((shot, i) => {
     content.push({ type: 'text', text: `Скриншот ${i + 1}, ${clock(shot.time)}, демонстрацию показывает ${shot.name}. Свяжи изображение с относящимися к нему репликами:` });
     content.push({ type: 'image_url', image_url: { url: shot.data, detail: 'low' } });
