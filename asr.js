@@ -64,7 +64,7 @@ async function loadAccurate(sherpa) {
 }
 
 // Загружает модель один раз. Если не получилось, следующий вызов попробует снова
-function load() {
+function load(onReady) {
   loading ||= (async () => {
     await downloadModel();
     const sherpa = require('sherpa-onnx-node');
@@ -88,6 +88,7 @@ function load() {
       rule3MinUtteranceLength: 20,
     });
     console.log('Распознавание речи готово');
+    onReady?.(); // субтитры работают сразу, точная модель догружается следом
     await loadAccurate(sherpa);
   })().catch((error) => {
     loading = null;
@@ -104,6 +105,7 @@ function createSpeaker(onPhrase, onPartial) {
   let utterance = []; // звук текущей фразы для точной модели
   let utteranceLength = 0;
   let chain = Promise.resolve(); // фразы одного человека выдаются по порядку
+  let phrase = 0; // номер фразы: чтобы уточнённый текст заменял именно свою строку
 
   const decode = () => {
     while (recognizer.isReady(stream)) recognizer.decode(stream);
@@ -119,6 +121,7 @@ function createSpeaker(onPhrase, onPartial) {
     startedAt = null;
     lastPartial = '';
     if (!text) return;
+    const number = phrase++;
     chain = chain.then(async () => {
       let best = text;
       // Точная модель перечитывает всю фразу целиком
@@ -135,13 +138,13 @@ function createSpeaker(onPhrase, onPartial) {
           console.error('Ошибка точной модели:', error.message);
         }
       }
-      onPhrase(cap(best), began);
+      onPhrase(cap(best), began, number);
     });
   };
 
   const cap = (text) => {
-    const phrase = text.toLowerCase();
-    return phrase[0].toUpperCase() + phrase.slice(1);
+    const lower = text.toLowerCase();
+    return lower[0].toUpperCase() + lower.slice(1);
   };
 
   return {
@@ -158,9 +161,11 @@ function createSpeaker(onPhrase, onPartial) {
       }
       const text = decode();
       if (text) startedAt ||= new Date();
+      // Пока слов нет, храним только последние 2 секунды: длинная пауза перед фразой мешает точной модели
+      else while (utteranceLength > SAMPLE_RATE * 2 && utterance.length > 1) utteranceLength -= utterance.shift().length;
       if (text && text !== lastPartial && onPartial && !recognizer.isEndpoint(stream)) {
         lastPartial = text;
-        onPartial(cap(text));
+        onPartial(cap(text), phrase);
       }
       if (recognizer.isEndpoint(stream)) {
         finish(text);

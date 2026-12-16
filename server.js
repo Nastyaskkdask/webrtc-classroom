@@ -5,6 +5,7 @@ const { Server } = require('socket.io');
 const path = require('path');
 const asr = require('./asr');
 const summary = require('./summary');
+const { decodeAdpcm } = require('./adpcm');
 
 const app = express();
 const server = http.createServer(app);
@@ -18,7 +19,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 // 1) Cloudflare TURN: переменные CLOUDFLARE_TURN_KEY_ID и CLOUDFLARE_TURN_API_TOKEN.
 //    Временные пароли выдаёт Cloudflare, сервер сам обновляет их раз в несколько часов.
 // 2) Свой TURN: TURN_URLS (через запятую), TURN_USERNAME, TURN_CREDENTIAL.
-// 3) Без переменных: публичный Open Relay (работа не гарантирована).
+// 3) Без переменных: бесплатный Open Relay со static auth (работа не гарантирована).
 const CF_API = process.env.CLOUDFLARE_TURN_API || 'https://rtc.live.cloudflare.com';
 const CF_TTL = 24 * 3600; // пароль живёт сутки, обновляем каждые 6 часов
 let cloudflareCache = null; // { iceServers, refreshAt }
@@ -33,6 +34,7 @@ async function cloudflareIceServers() {
       const response = await fetch(`${CF_API}/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(5000),
         body: JSON.stringify({ ttl: CF_TTL }),
       });
       if (!response.ok) throw new Error(`Cloudflare ответил ${response.status}`);
@@ -59,7 +61,7 @@ async function meteredIceServers() {
   if (meteredCache && Date.now() < meteredCache.refreshAt) return meteredCache.iceServers;
   try {
     const base = process.env.METERED_API_URL || `https://${encodeURIComponent(app)}.metered.live`;
-    const response = await fetch(`${base}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`);
+    const response = await fetch(`${base}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Metered ответил ${response.status}`);
     const data = await response.json();
     const iceServers = Array.isArray(data) ? data : data.iceServers;
@@ -73,26 +75,42 @@ async function meteredIceServers() {
   }
 }
 
+const STUN = { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] };
+
+// Порт 53 браузеры блокируют: такие адреса только замедляют установку связи
+function withoutBlockedPorts(servers) {
+  return [].concat(servers)
+    .map((server) => ({ ...server, urls: [].concat(server.urls).filter((url) => !/:53(\?|$)/.test(url)) }))
+    .filter((server) => server.urls.length);
+}
+
+// Запасной вариант без настроек: временный пароль из общедоступного секрета Open Relay
+function openRelayServers() {
+  const username = String(Math.floor(Date.now() / 1000) + 24 * 3600);
+  const credential = crypto.createHmac('sha1', 'openrelayprojectsecret').update(username).digest('base64');
+  const host = 'staticauth.openrelay.metered.ca';
+  return [{
+    urls: [`turn:${host}:80`, `turn:${host}:443`, `turn:${host}:80?transport=tcp`, `turns:${host}:443?transport=tcp`],
+    username,
+    credential,
+  }];
+}
+
+async function iceServers() {
+  const managed = (await meteredIceServers()) || (await cloudflareIceServers());
+  if (managed) return [STUN, ...withoutBlockedPorts(managed), ...openRelayServers()];
+  const { TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL } = process.env;
+  if (TURN_URLS) {
+    const urls = TURN_URLS.split(',').map((url) => url.trim()).filter(Boolean);
+    // Свой сервер основной, Open Relay остаётся запасным: у него есть порты 80 и 443
+    return [STUN, { urls, username: TURN_USERNAME, credential: TURN_CREDENTIAL }, ...openRelayServers()];
+  }
+  return [STUN, ...openRelayServers()];
+}
+
 app.get('/ice-config', async (req, res) => {
-  const metered = await meteredIceServers();
-  if (metered) return res.json({ iceServers: metered });
-  const cloudflare = await cloudflareIceServers();
-  if (cloudflare) return res.json({ iceServers: cloudflare });
-  const {
-    TURN_URLS = 'turn:openrelay.metered.ca:80,turn:openrelay.metered.ca:443',
-    TURN_USERNAME = 'openrelayproject',
-    TURN_CREDENTIAL = 'openrelayproject',
-  } = process.env;
-  res.json({
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      {
-        urls: TURN_URLS.split(',').map((url) => url.trim()),
-        username: TURN_USERNAME,
-        credential: TURN_CREDENTIAL,
-      },
-    ],
-  });
+  res.set('Cache-Control', 'no-store');
+  res.json({ iceServers: await iceServers() });
 });
 
 const CHAT_HISTORY_LIMIT = 200;
@@ -237,6 +255,7 @@ io.on('connection', (socket) => {
           // Сохраняем незавершённую фразу перед заменой сокета при переподключении.
           flushSpeech(old);
           old.data.replaced = true;
+          old.emit('replaced');
           old.disconnect(true);
         }
         r.users.delete(id);
@@ -374,26 +393,27 @@ io.on('connection', (socket) => {
     if (r.shots.length > SHOTS_LIMIT) r.shots = r.shots.filter((_, i) => i % 2 === 0);
   });
 
-  // Звук микрофона участника: 16 бит, моно, 16 кГц
-  socket.on('audio-chunk', (pcm) => {
+  // Звук микрофона участника: 16 кГц, моно, сжат в IMA ADPCM (вчетверо меньше PCM)
+  socket.on('audio-adpcm', (packet) => {
     const user = me();
     if (!user || user.isMuted || !asr.isReady()) return;
-    if (!Buffer.isBuffer(pcm) || pcm.length > asr.SAMPLE_RATE * 2) return;
+    const pcm = decodeAdpcm(packet);
+    if (!pcm) return;
     const { roomId } = socket.data;
     socket.data.speaker ||= asr.createSpeaker(
-      (text, startedAt) => {
+      (text, startedAt, phrase) => {
         const r = rooms.get(roomId);
         if (!r) return;
-        const line = { id: socket.id, author: authorKey(roomId, user.clientId), time: (startedAt || new Date()).getTime(), name: user.name, text };
+        const line = { id: socket.id, phrase, author: authorKey(roomId, user.clientId), time: (startedAt || new Date()).getTime(), name: user.name, text };
         r.subs.push(line);
         if (r.subs.length > SUBS_HISTORY_LIMIT) r.subs.shift();
         r.transcript.push(line);
         if (r.transcript.length > TRANSCRIPT_LIMIT) r.transcript.shift();
         io.to(roomId).emit('transcript-line', line);
       },
-      (text) => {
+      (text, phrase) => {
         const subs = subtitleIds(roomId);
-        if (subs.length) io.to(subs).emit('transcript-partial', { id: socket.id, author: authorKey(roomId, user.clientId), name: user.name, text });
+        if (subs.length) io.to(subs).emit('transcript-partial', { id: socket.id, phrase, author: authorKey(roomId, user.clientId), name: user.name, text });
       }
     );
     socket.data.speaker.accept(pcm);
@@ -456,6 +476,11 @@ server.listen(PORT, () => console.log(`Сервер запущен на порт
 
 // Модель загружаем сразу, чтобы расшифровка была готова к первому разговору
 cloudflareIceServers().catch(() => {}); // получаем пароли заранее
-asr.load()
-  .then(() => io.emit('transcribe', true))
-  .catch((error) => console.error('Распознавание речи недоступно:', error.message));
+// Если модель не скачалась (обрыв сети при деплое), пробуем снова
+function startRecognition(delay = 30000) {
+  asr.load(() => io.emit('transcribe', true)).catch((error) => {
+    console.error('Распознавание речи недоступно:', error.message);
+    setTimeout(() => startRecognition(Math.min(delay * 2, 600000)), delay).unref();
+  });
+}
+startRecognition();

@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check asr.js && node --check summary.js && node --check public/client.js"
+    "check": "node --check server.js && node --check asr.js && node --check adpcm.js && node --check summary.js && node --check public/client.js"
   },
   "dependencies": {
     "express": "^4.18.2",

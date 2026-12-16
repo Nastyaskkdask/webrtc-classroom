@@ -132,6 +132,7 @@
         .page-btn:disabled { opacity: 0.3; cursor: default; }
         .link-mark { display: none; position: absolute; bottom: 6px; left: 6px; z-index: 8; padding: 2px 6px; border-radius: 6px; background: var(--red); color: white; font-size: 0.65rem; font-weight: 700; }
         .user-cell.no-link .link-mark { display: block; }
+        .user-cell.denied .link-mark { bottom: 28px; }
 
         /* Новые сообщения и значок записи */
         #chatBtn { position: relative; }
@@ -244,10 +245,12 @@
         #createBtn { background: var(--btn); color: var(--text); }
         .avatar-picker { flex: 1 1 330px; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 22px 18px; border-radius: 20px; background: var(--input); border: 1px solid var(--border); min-width: 0; }
         .avatar-picker h3 { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-        .avatar-preview { width: 96px; height: 96px; min-width: 96px; min-height: 96px; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; clip-path: circle(50%); overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 46px; font-weight: 700; color: white; background-size: cover; background-position: center; box-shadow: 0 8px 24px var(--shadow), 0 0 0 4px var(--border); transition: background 0.25s; flex-shrink: 0; }
+        .avatar-preview { width: 96px; height: 96px; min-width: 96px; min-height: 96px; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 46px; font-weight: 700; color: white; background-size: cover; background-position: center; box-shadow: 0 8px 24px var(--shadow), 0 0 0 4px var(--border); transition: background 0.25s; flex-shrink: 0; }
         .avatar-preview.photo { font-size: 0; }
         .avatar-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; width: 100%; max-width: 290px; }
-        .avatar-option { appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; min-height: 0; height: auto; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; clip-path: circle(50%); overflow: hidden; border: 3px solid transparent; font-size: 24px; font-weight: 700; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; transition: transform 0.15s, border-color 0.15s; background-size: cover; background-position: center; }
+        .avatar-option { appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; min-height: 0; height: auto; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; overflow: hidden; border: 3px solid transparent; font-size: 24px; font-weight: 700; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; transition: transform 0.15s, border-color 0.15s; background-size: cover; background-position: center; }
+        /* Заливка идёт и под прозрачную рамку: иначе градиент повторяется в ней и видны прямые края */
+        .avatar-option, .avatar-preview, .user-avatar { background-origin: border-box; background-repeat: no-repeat; background-position: center; background-size: cover; }
         .avatar-option.photo { font-size: 0; }
         .avatar-option:hover { transform: scale(1.1); }
         .avatar-option.selected { border-color: var(--text); box-shadow: 0 0 0 3px var(--accent); }

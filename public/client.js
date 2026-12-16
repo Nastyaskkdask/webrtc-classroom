@@ -114,10 +114,10 @@ function paintAvatar(node, index, name, photo) {
     node.classList.toggle('photo', Boolean(photo));
     node.classList.toggle('emoji', !photo && index > 0);
     if (photo) {
-        node.style.background = `url("${photo}") center / cover`;
+        node.style.backgroundImage = `url("${photo}")`;
         node.textContent = '';
     } else {
-        node.style.background = avatarStyle(index);
+        node.style.backgroundImage = avatarStyle(index);
         node.textContent = index ? AVATARS[index][0] : (name || '?').charAt(0).toUpperCase();
     }
 }
@@ -206,6 +206,13 @@ joinBtn.onclick = async () => {
     startConference(code);
 };
 
+const AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+
+// Enter на экране входа: по коду войти, без кода создать комнату
+[nameInput, roomCodeInput].forEach((input) => input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !joinBtn.disabled) (roomCodeInput.value.trim() ? joinBtn : createBtn).click();
+}));
+
 async function startConference(id) {
     if (starting || joined) return;
     starting = true;
@@ -220,9 +227,7 @@ async function startConference(id) {
     audioContext.resume();
 
     try {
-        localStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true }, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 } }
-        });
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS });
     } catch (err) {
         console.error('Ошибка доступа к медиа:', err);
         alert('Не удалось получить доступ к микрофону. Разрешите доступ в браузере.');
@@ -230,12 +235,8 @@ async function startConference(id) {
         return;
     }
     localStream.getAudioTracks()[0].enabled = false;
-    localStream.getAudioTracks()[0].contentHint = 'speech';
-
-    try {
-        const response = await fetch('/ice-config');
-        if (response.ok) iceConfig = await response.json();
-    } catch (e) { console.warn('Не удалось получить настройки ICE:', e); }
+    watchMic(localStream.getAudioTracks()[0]);
+    await loadIceConfig();
 
     joinScreen.classList.add('hidden');
     mainApp.classList.remove('hidden');
@@ -304,6 +305,24 @@ socket.on('connect_error', () => {
 });
 window.addEventListener('offline', () => { if (joined && !kickedOut) { connectionLost = true; showBanner('Нет интернета. Ждём подключения…'); } });
 
+// Тот же участник открыл комнату в другой вкладке: эта отключается и не спорит с новой
+socket.on('replaced', () => {
+    kickedOut = true;
+    joined = false;
+    peers.forEach(({ pc }) => pc.close());
+    peers.clear();
+    screenStream?.getTracks().forEach((t) => t.stop());
+    localStream?.getTracks().forEach((t) => t.stop());
+    socket.disconnect();
+    showBanner('Комната открыта в другой вкладке. Здесь связь отключена.');
+});
+
+// Сеть сменилась или вкладка вернулась из фона
+window.addEventListener('online', () => peers.forEach((_, id) => restartPeer(id)));
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && joined) audioContext?.resume().catch(() => {});
+});
+
 // Исключение ведущим
 socket.on('kicked', async () => {
     if (kickedOut) return;
@@ -321,29 +340,17 @@ socket.on('kicked', async () => {
 $('kickedHomeBtn').onclick = () => { location.href = window.location.pathname; };
 
 // --- СОЕДИНЕНИЯ ---
+// Проверка TURN: с ?relay=1 в адресе соединение идёт только через посредника
+const relayOnly = new URLSearchParams(window.location.search).get('relay') === '1';
+const peerConfig = () => ({ ...iceConfig, bundlePolicy: 'max-bundle', ...(relayOnly && { iceTransportPolicy: 'relay' }) });
+
 // Предложение (offer) всегда делает только вошедший, поэтому встречных offer не бывает.
 // В каждом соединении с самого начала есть и аудио-, и видеоканал: демонстрация
 // включается и выключается через replaceTrack, без пересоздания соединения.
 function createPeer(id, isOfferer) {
-    const pc = new RTCPeerConnection({ ...iceConfig, bundlePolicy: 'max-bundle' });
-    const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [], restartTimer: null, restarting: false, restartAttempts: 0 };
+    const pc = new RTCPeerConnection(peerConfig());
+    const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [], restartTimer: null };
     peers.set(id, peer);
-
-    const restartIce = (reason) => {
-        if (!peer.isOfferer || peer.restarting || peer.restartAttempts >= 2 || !socket.connected || pc.signalingState === 'closed') return;
-        peer.restarting = true;
-        peer.restartAttempts++;
-        enqueue(peer, async () => {
-            try {
-                console.warn(`ICE: перезапуск соединения с ${id}, причина: ${reason}`);
-                await sendOffer(id, { iceRestart: true });
-            } catch (error) {
-                console.error('Не удалось перезапустить ICE:', error);
-            } finally {
-                peer.restarting = false;
-            }
-        });
-    };
 
     pc.onicecandidate = ({ candidate }) => {
         if (candidate) socket.emit('signal', { target: id, signal: { candidate } });
@@ -351,40 +358,48 @@ function createPeer(id, isOfferer) {
     pc.onicecandidateerror = (event) => {
         console.warn('ICE candidate error:', { peer: id, code: event.errorCode, text: event.errorText, url: event.url });
     };
-    pc.ontrack = ({ track }) => {
+    pc.ontrack = ({ track, receiver }) => {
         attachTrack(id, track);
-        if (track.kind === 'audio') {
-            track.onunmute = () => {
-                console.info('Удалённый аудиотрек активен:', id);
-                const audio = users.get(id)?.audio;
-                if (audio) playMedia(audio);
-            };
-            track.onmute = () => console.warn('Удалённый аудиотрек временно замьючен:', id);
-            track.onended = () => console.warn('Удалённый аудиотрек завершён:', id);
-        }
-    };
-    pc.oniceconnectionstatechange = () => {
-        const state = pc.iceConnectionState;
-        console.info('ICE state:', id, state);
-        if (state === 'connected' || state === 'completed') {
-            clearTimeout(peer.restartTimer);
-            peer.restartTimer = null;
-            peer.restartAttempts = 0;
-        } else if (state === 'disconnected') {
-            clearTimeout(peer.restartTimer);
-            peer.restartTimer = setTimeout(() => restartIce('disconnected > 5 sec'), 5000);
-        } else if (state === 'failed') {
-            clearTimeout(peer.restartTimer);
-            peer.restartTimer = null;
-            restartIce('failed');
-        }
+        if (track.kind !== 'audio') return;
+        // Небольшой запас в буфере: голос не рвётся при неровной сети
+        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 120;
+        // Звук вернулся после обрыва: запускаем воспроизведение ещё раз
+        track.onunmute = () => playMedia(users.get(id)?.audio);
     };
     pc.onconnectionstatechange = () => {
+        const state = pc.connectionState;
+        console.info('Соединение с участником:', id, state);
         // Иначе чёрную плитку не отличить от проблем с сетью
-        users.get(id)?.cell.classList.toggle('no-link', ['failed', 'disconnected'].includes(pc.connectionState));
-        console.info('Peer connection state:', id, pc.connectionState);
+        users.get(id)?.cell.classList.toggle('no-link', ['failed', 'disconnected'].includes(state));
+        clearTimeout(peer.restartTimer);
+        if (state === 'connected') tuneSenders(pc);
+        // «disconnected» часто проходит само, поэтому даём несколько секунд
+        else if (state === 'disconnected') peer.restartTimer = setTimeout(() => restartPeer(id), 4000);
+        else if (state === 'failed') {
+            showToast('Не удаётся соединиться с участником. Пробую другой путь…');
+            restartPeer(id);
+            peer.restartTimer = setTimeout(() => restartPeer(id), 15000);
+        }
     };
     return peer;
+}
+
+// Заново подбирает маршрут (смена Wi-Fi на мобильную сеть, обрыв). Делает это только предлагающая сторона
+function restartPeer(id) {
+    const peer = peers.get(id);
+    if (!peer?.isOfferer || peer.pc.connectionState === 'connected' || !socket.connected) return;
+    enqueue(peer, async () => {
+        await loadIceConfig(); // временные пароли TURN могли устареть
+        try { peer.pc.setConfiguration(peerConfig()); } catch (e) { console.warn(e); }
+        await sendOffer(id, { iceRestart: true });
+    });
+}
+
+async function loadIceConfig() {
+    try {
+        const response = await fetch('/ice-config', { signal: AbortSignal.timeout?.(8000) });
+        if (response.ok) iceConfig = await response.json();
+    } catch (e) { console.warn('Не удалось получить настройки ICE:', e); }
 }
 
 // Операции одного соединения выполняются строго по очереди
@@ -392,11 +407,11 @@ function enqueue(peer, task) {
     peer.queue = peer.queue.then(task).catch((e) => console.error('Ошибка WebRTC:', e));
 }
 
-// Качество звука: Opus для речи с коррекцией потерь пакетов и битрейтом 64 кбит/с
+// Качество звука: Opus для речи с коррекцией потерь пакетов и битрейтом 32 кбит/с
 function tuneOpus(sdp) {
     const payload = sdp.match(/a=rtpmap:(\d+) opus\/48000/)?.[1];
     if (!payload) return sdp;
-    const extra = 'useinbandfec=1;usedtx=0;stereo=0;sprop-stereo=0;maxaveragebitrate=64000;maxplaybackrate=48000';
+    const extra = 'useinbandfec=1;usedtx=0;stereo=0;sprop-stereo=0;maxaveragebitrate=32000';
     const line = new RegExp(`a=fmtp:${payload} ([^\\r\\n]*)`);
     if (line.test(sdp)) {
         return sdp.replace(line, (match, params) => {
@@ -407,24 +422,37 @@ function tuneOpus(sdp) {
     return sdp.replace(new RegExp(`(a=rtpmap:${payload} opus/48000/2\\r?\\n)`), `$1a=fmtp:${payload} ${extra}\r\n`);
 }
 
-// Звук важнее картинки: даём ему высокий приоритет в сети
-async function tuneAudioSender(pc) {
-    try {
-        const sender = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')?.sender;
-        if (!sender) return;
-        const params = sender.getParameters();
-        if (!params.encodings?.length) params.encodings = [{}];
-        params.encodings[0].maxBitrate = 64000;
-        params.encodings[0].priority = 'high';
-        params.encodings[0].networkPriority = 'high';
-        await sender.setParameters(params);
-    } catch (e) { /* не все браузеры это умеют */ }
+// RED дублирует предыдущий кусок голоса в следующем пакете: потери почти не слышны.
+// Удваивает трафик звука, поэтому только в небольших комнатах
+function preferRedundantAudio(pc) {
+    const transceiver = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+    const codecs = window.RTCRtpReceiver?.getCapabilities?.('audio')?.codecs;
+    if (!transceiver?.setCodecPreferences || !codecs || users.size > 8) return;
+    const rank = (codec) => ({ 'audio/red': 0, 'audio/opus': 1 })[codec.mimeType.toLowerCase()] ?? 2;
+    try { transceiver.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b))); }
+    catch (e) { console.warn('RED недоступен:', e); }
+}
+
+// Звук важнее картинки. Демонстрация делит общий лимит отдачи между участниками и не забивает канал
+const SCREEN_UPLOAD = 2500000;
+async function tuneSenders(pc) {
+    const videoBitrate = Math.round(Math.min(1500000, Math.max(200000, SCREEN_UPLOAD / Math.max(1, peers.size))));
+    for (const transceiver of pc.getTransceivers()) {
+        try {
+            const isAudio = transceiver.receiver.track.kind === 'audio';
+            const params = transceiver.sender.getParameters();
+            if (!params.encodings?.length) continue;
+            params.encodings[0].maxBitrate = isAudio ? 80000 : videoBitrate; // с запасом на копии RED
+            params.encodings[0].priority = isAudio ? 'high' : 'low';
+            params.encodings[0].networkPriority = isAudio ? 'high' : 'low';
+            if (!isAudio) params.degradationPreference = 'maintain-resolution';
+            await transceiver.sender.setParameters(params);
+        } catch (e) { /* не все браузеры это умеют */ }
+    }
 }
 
 async function setLocal(pc, description) {
     await pc.setLocalDescription({ type: description.type, sdp: tuneOpus(description.sdp) });
-    // Дожидаемся применения параметров кодека до отправки SDP дальше.
-    await tuneAudioSender(pc);
 }
 
 async function sendOffer(id, options) {
@@ -440,6 +468,7 @@ function callUser(id) {
         const video = peer.pc.addTransceiver('video', { direction: 'sendrecv' });
         await audio.sender.replaceTrack(localStream.getAudioTracks()[0]);
         await video.sender.replaceTrack(screenStream?.getVideoTracks()[0] || null);
+        preferRedundantAudio(peer.pc);
         await sendOffer(id);
     });
 }
@@ -464,9 +493,11 @@ async function handleSignal(id, peer, signal) {
             transceiver.direction = 'sendrecv';
             await transceiver.sender.replaceTrack(stream?.getTracks().find((t) => t.kind === transceiver.receiver.track.kind) || null);
         }
+        preferRedundantAudio(pc);
         await setLocal(pc, await pc.createAnswer());
         socket.emit('signal', { target: id, signal: { sdp: pc.localDescription } });
     }
+    await tuneSenders(pc); // параметры отправки доступны только после согласования
 }
 
 socket.on('signal', ({ sender, signal }) => {
@@ -644,17 +675,18 @@ function removeUser(id) {
     const user = users.get(id);
     if (user) {
         user.source?.disconnect();
+        user.analyser?.disconnect();
+        user.silentGain?.disconnect();
         user.cell.remove();
         users.delete(id);
         exitFullscreenIfNoStream();
         updateLayout();
     }
     const peer = peers.get(id);
-    if (peer) {
-        clearTimeout(peer.restartTimer);
-        peer.pc.close();
-    }
+    clearTimeout(peer?.restartTimer);
+    peer?.pc.close();
     peers.delete(id);
+    peers.forEach(({ pc }) => tuneSenders(pc)); // участников меньше: демонстрации достаётся больше
 }
 
 function attachTrack(id, track) {
@@ -1119,12 +1151,22 @@ async function refreshMics() {
     micSelect.classList.toggle('hidden', devices.length < 2);
 }
 
+// Микрофон отключился (выдернули гарнитуру, звонок на телефоне): берём другой, иначе голос пропадёт молча
+function watchMic(track) {
+    track.contentHint = 'speech';
+    track.onended = () => {
+        if (!joined || localStream.getAudioTracks()[0] !== track) return;
+        showToast('Микрофон отключился. Подключаю другой…');
+        switchMic();
+    };
+}
+
 async function switchMic(deviceId) {
     const wasOn = localStream.getAudioTracks()[0].enabled;
     let fresh;
     try {
         fresh = await navigator.mediaDevices.getUserMedia({
-            audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            audio: { ...AUDIO_CONSTRAINTS, ...(deviceId && { deviceId: { exact: deviceId } }) }
         });
     } catch (e) {
         console.error('Не удалось переключить микрофон:', e);
@@ -1136,6 +1178,8 @@ async function switchMic(deviceId) {
     const old = localStream;
     localStream = fresh;
     old.getTracks().forEach((t) => t.stop());
+    watchMic(track);
+    refreshMics();
     peers.forEach((peer) => enqueue(peer, async () => {
         const audio = peer.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
         await audio?.sender.replaceTrack(localStream.getAudioTracks()[0]);
@@ -1195,19 +1239,59 @@ screenBtn.onclick = async () => {
 };
 
 // --- РАСШИФРОВКА РЕЧИ ---
-// Пока кто-то записывает, каждый отправляет на сервер звук своего включённого микрофона.
-// AudioWorklet уменьшает частоту до 16 кГц и работает даже в свёрнутой вкладке.
+// Пока микрофон включён и человек говорит, его речь уходит на сервер для расшифровки.
+// AudioWorklet уменьшает частоту до 16 кГц, отсекает тишину и сжимает звук в IMA ADPCM:
+// около 64 кбит/с только во время речи, чтобы не мешать самому голосу.
 const PCM_WORKLET = `
+const INDEX = [-1, -1, -1, -1, 2, 4, 6, 8];
+const STEPS = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+const BLOCK = 1600;   // 0,1 с
+const BEFORE = 4;     // сколько тишины отдаём перед речью, чтобы не срезать первый слог
+const AFTER = 15;     // пауза после речи: по ней сервер понимает, что фраза закончена
 registerProcessor('pcm16', class extends AudioWorkletProcessor {
-    constructor() { super(); this.out = new Int16Array(3200); this.length = 0; this.sum = 0; this.count = 0; this.phase = 0; }
+    constructor() {
+        super();
+        this.block = new Int16Array(BLOCK); this.length = 0; this.sum = 0; this.count = 0; this.phase = 0;
+        this.floor = 0.002; this.hang = 0; this.history = []; this.predictor = 0; this.index = 0;
+    }
+    encode(samples) {
+        const out = new Uint8Array(4 + samples.length / 2);
+        new DataView(out.buffer).setInt16(0, this.predictor, true);
+        out[2] = this.index;
+        for (let i = 0; i < samples.length; i++) {
+            const step = STEPS[this.index];
+            let diff = samples[i] - this.predictor, code = 0, delta = step >> 3;
+            if (diff < 0) { code = 8; diff = -diff; }
+            if (diff >= step) { code |= 4; diff -= step; delta += step; }
+            if (diff >= step >> 1) { code |= 2; diff -= step >> 1; delta += step >> 1; }
+            if (diff >= step >> 2) { code |= 1; delta += step >> 2; }
+            this.predictor = Math.max(-32768, Math.min(32767, this.predictor + (code & 8 ? -delta : delta)));
+            this.index = Math.max(0, Math.min(88, this.index + INDEX[code & 7]));
+            out[4 + (i >> 1)] |= i & 1 ? code << 4 : code;
+        }
+        this.port.postMessage(out.buffer, [out.buffer]);
+    }
+    emitBlock() {
+        let squares = 0;
+        for (const value of this.block) squares += (value / 32768) ** 2;
+        const rms = Math.sqrt(squares / BLOCK);
+        // Уровень фонового шума быстро падает и медленно растёт
+        this.floor = Math.max(0.0005, Math.min(rms, this.floor * 1.03));
+        if (rms > Math.min(0.02, Math.max(0.004, this.floor * 3))) {
+            this.history.splice(0).forEach((old) => this.encode(old));
+            this.hang = AFTER;
+        }
+        if (this.hang > 0) { this.hang--; this.encode(this.block); }
+        else { this.history.push(this.block.slice()); if (this.history.length > BEFORE) this.history.shift(); }
+    }
     process(inputs) {
         for (const sample of inputs[0][0] || []) {
             this.sum += sample; this.count++;
             if (++this.phase < sampleRate / 16000) continue;
             this.phase -= sampleRate / 16000;
-            this.out[this.length++] = Math.max(-1, Math.min(1, this.sum / this.count)) * 32767;
+            this.block[this.length++] = Math.max(-1, Math.min(1, this.sum / this.count)) * 32767;
             this.sum = 0; this.count = 0;
-            if (this.length === this.out.length) { this.port.postMessage(this.out.buffer.slice(0)); this.length = 0; }
+            if (this.length === BLOCK) { this.emitBlock(); this.length = 0; }
         }
         return true;
     }
@@ -1233,7 +1317,8 @@ async function updateSpeechCapture() {
         speechSilence.connect(audioContext.destination);
         speechNode.port.onmessage = ({ data }) => {
             const micOn = localStream.getAudioTracks()[0].enabled;
-            if (wantSpeech && micOn && socket.connected) socket.emit('audio-chunk', data);
+            // При забитом канале старый звук не копим: важнее живой разговор
+            if (wantSpeech && micOn && socket.connected && socket.io.engine.writeBuffer.length < 30) socket.emit('audio-adpcm', data);
         };
         source.connect(speechNode);
     } else if (!wantSpeech && speechNode) {
@@ -1267,7 +1352,7 @@ socket.on('subs-history', (list) => {
 
 // --- ЖИВЫЕ СУБТИТРЫ (панель слева) ---
 let subsOn = false;
-const partialLines = new Map(); // id говорящего -> строка, которая ещё дописывается
+const partialLines = new Map(); // говорящий и номер фразы -> строка, которая ещё дописывается
 
 function showSubsHint() {
     if (!subsBox.querySelector('.sub-line') && !subsBox.querySelector('.subs-empty')) {
@@ -1276,21 +1361,22 @@ function showSubsHint() {
 }
 
 // Подряд идущие фразы одного человека подписываются один раз
-function addSubtitle({ id, author, name, text }, isPartial, fromHistory) {
+function addSubtitle({ id, phrase, author, name, text }, isPartial, fromHistory) {
+    const key = `${id}:${phrase}`;
     subsBox.querySelector('.subs-empty')?.remove();
     const atBottom = subsBox.scrollHeight - subsBox.scrollTop - subsBox.clientHeight < 40;
-    let div = fromHistory ? null : partialLines.get(id);
+    let div = fromHistory ? null : partialLines.get(key);
     if (!div) {
         const cont = subsBox.lastElementChild?.dataset.author === author;
         div = el('div', 'sub-line' + (cont ? ' cont' : ''), subsBox);
         div.dataset.author = author;
         if (!cont) el('span', 'sub-name', div).textContent = name;
         el('span', 'sub-text', div);
-        if (!fromHistory) partialLines.set(id, div);
+        if (!fromHistory) partialLines.set(key, div);
     }
     div.classList.toggle('partial', isPartial);
     div.querySelector('.sub-text').textContent = text; // только textContent
-    if (!isPartial) partialLines.delete(id);
+    if (!isPartial) partialLines.delete(key);
     while (subsBox.children.length > 200) subsBox.firstChild.remove();
     if (atBottom || fromHistory) subsBox.scrollTop = subsBox.scrollHeight;
 }
@@ -1649,7 +1735,7 @@ function stopShots() {
 }
 function takeShot() {
     if (!screenStream || !shotVideo.videoWidth || !socket.connected) return;
-    const w = Math.min(1280, shotVideo.videoWidth);
+    const w = Math.min(1024, shotVideo.videoWidth);
     const h = Math.round((w * shotVideo.videoHeight) / shotVideo.videoWidth);
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -1670,18 +1756,20 @@ function takeShot() {
     }
     lastThumb = thumb;
 
-    let quality = 0.6;
+    let quality = 0.55;
     let data = canvas.toDataURL('image/jpeg', quality);
-    while (data.length > 650000 && quality > 0.3) data = canvas.toDataURL('image/jpeg', (quality -= 0.1));
-    if (data.length <= 650000) socket.emit('screenshot', data);
+    while (data.length > 200000 && quality > 0.25) data = canvas.toDataURL('image/jpeg', (quality -= 0.1));
+    if (data.length <= 650000 && socket.io.engine.writeBuffer.length < 10) socket.emit('screenshot', data);
 }
 
 // --- ПРОЧЕЕ ---
 copyLinkBtn.onclick = () => {
+    const manual = () => prompt('Скопируйте ссылку на комнату:', window.location.href);
+    if (!navigator.clipboard) return manual(); // по http буфер обмена недоступен
     navigator.clipboard.writeText(window.location.href).then(() => {
         copyLinkBtn.textContent = 'Скопировано!';
         setTimeout(() => copyLinkBtn.textContent = 'Копировать', 2000);
-    });
+    }, manual);
 };
 
 leaveBtn.onclick = async () => {
