@@ -222,7 +222,7 @@ async function startConference(id) {
 
     try {
         localStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+            audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true }, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 } }
         });
     } catch (err) {
         console.error('Ошибка доступа к медиа:', err);
@@ -380,7 +380,8 @@ async function tuneAudioSender(pc) {
 
 async function setLocal(pc, description) {
     await pc.setLocalDescription({ type: description.type, sdp: tuneOpus(description.sdp) });
-    tuneAudioSender(pc);
+    // Дожидаемся применения параметров кодека до отправки SDP дальше.
+    await tuneAudioSender(pc);
 }
 
 async function sendOffer(id, options) {
@@ -556,6 +557,7 @@ function addUser(id, info) {
     if (!isMe) {
         user.audio = el('audio', '', cell);
         user.audio.autoplay = true;
+        user.audio.playsInline = true;
 
         const volume = el('div', 'volume-control-v', cell);
         volume.innerHTML = '<input type="range" min="0" max="1" step="0.1" value="1" style="--val: 100%;">';

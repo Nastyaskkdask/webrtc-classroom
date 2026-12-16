@@ -200,6 +200,7 @@ io.on('connection', (socket) => {
   };
 
   socket.on('join', (data) => {
+    data = data && typeof data === 'object' ? data : {};
     const roomId = String(data?.roomId || '').slice(0, 32);
     if (!roomId || socket.data.roomId) return;
 
@@ -232,7 +233,12 @@ io.on('connection', (socket) => {
     for (const [id, u] of r.users) {
       if (u.clientId === clientId) {
         const old = io.sockets.sockets.get(id);
-        if (old) { old.data.replaced = true; old.disconnect(true); }
+        if (old) {
+          // Сохраняем незавершённую фразу перед заменой сокета при переподключении.
+          flushSpeech(old);
+          old.data.replaced = true;
+          old.disconnect(true);
+        }
         r.users.delete(id);
         io.to(roomId).emit('user-left', id);
       }
@@ -361,7 +367,8 @@ io.on('connection', (socket) => {
     const user = me();
     const r = room();
     if (!user || !r || !user.isSharing || typeof data !== 'string') return;
-    if (data.length > 700000 || !data.startsWith('data:image/jpeg;base64,')) return;
+    // Строгая проверка base64 исключает HTML/JS-инъекцию в экспортируемое содержание.
+    if (data.length > 700000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) return;
     r.shots.push({ time: Date.now(), name: user.name, data });
     // Больше лимита: оставляем каждый второй, чтобы снимки покрывали всю конференцию
     if (r.shots.length > SHOTS_LIMIT) r.shots = r.shots.filter((_, i) => i % 2 === 0);
@@ -370,7 +377,7 @@ io.on('connection', (socket) => {
   // Звук микрофона участника: 16 бит, моно, 16 кГц
   socket.on('audio-chunk', (pcm) => {
     const user = me();
-    if (!user || !asr.isReady()) return;
+    if (!user || user.isMuted || !asr.isReady()) return;
     if (!Buffer.isBuffer(pcm) || pcm.length > asr.SAMPLE_RATE * 2) return;
     const { roomId } = socket.data;
     socket.data.speaker ||= asr.createSpeaker(
