@@ -103,7 +103,7 @@ function renderTimeline(transcript, shots) {
     else html.push(figure);
   }
   flush();
-  return html.join('\\n');
+  return html.join('\n');
 }
 
 async function build({ roomId, startedAt, endedAt, transcript, shots, participants }) {
