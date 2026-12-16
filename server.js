@@ -367,7 +367,7 @@ io.on('connection', (socket) => {
     const r = room();
     if (!user || !r || !user.isSharing || typeof data !== 'string') return;
     // Строгая проверка base64 исключает HTML/JS-инъекцию в экспортируемое содержание.
-    if (data.length > 700000 || !/^data:image\\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) return;
+    if (data.length > 700000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) return;
     r.shots.push({ time: Date.now(), name: user.name, data });
     // Больше лимита: оставляем каждый второй, чтобы снимки покрывали всю конференцию
     if (r.shots.length > SHOTS_LIMIT) r.shots = r.shots.filter((_, i) => i % 2 === 0);
