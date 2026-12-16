@@ -163,7 +163,7 @@ function flushSpeech(socket) {
 
 async function endConference(roomId) {
   const r = rooms.get(roomId);
-  if (!r) return;
+  if (!r || closedRooms.has(roomId)) return;
   const endedAt = Date.now();
   const entry = { endedAt, status: 'pending', html: null };
   closedRooms.set(roomId, entry);
