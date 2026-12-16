@@ -1,14 +1,14 @@
-// Содержание конференции: ИИ получает только расшифровку и скриншоты демонстраций.
-// Без ключа ANTHROPIC_API_KEY файл всё равно создаётся: хронология с расшифровкой и скриншотами.
-const MODEL = process.env.SUMMARY_MODEL || 'claude-sonnet-5-5';
-const API_URL = process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com';
+// Содержание конференции: DeepSeek Flash анализирует расшифровку и изображения.
+// Без DEEPSEEK_API_KEY файл всё равно создаётся: хронология с расшифровкой и скриншотами.
+const MODEL = process.env.SUMMARY_MODEL || 'deepseek-flash';
+const API_URL = process.env.DEEPSEEK_API_URL || 'https://api.deepseek.com';
 const MAX_IMAGES = 20;
 const MAX_TRANSCRIPT_CHARS = 150000;
 
 const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const clock = (t) => new Date(t).toLocaleTimeString('ru-RU', { timeZone: process.env.TZ || 'Asia/Yekaterinburg' });
 
-const SYSTEM = `Ты составляешь краткое содержание онлайн-конференции строго по предоставленным материалам: расшифровке речи и скриншотам демонстраций экрана.
+const SYSTEM = `Ты составляешь краткое содержание онлайн-конференции строго по предоставленным материалам: расшифровке речи и скриншотам демонстраций экрана. Сопоставляй каждый скриншот с репликами, которые звучали рядом по времени; описывай показанное изображение и связь с разговором, не додумывая отсутствующие факты.
 Правила:
 - Используй только то, что есть в расшифровке и на скриншотах. Ничего не добавляй от себя: ни фактов, ни оценок, ни советов, ни выводов, которых не говорили.
 - Не меняй смысл сказанного. Расшифровка сделана программой и содержит ошибки распознавания: если слово или фраза непонятны, не додумывай, а пиши «(неразборчиво)» или опусти деталь.
@@ -24,21 +24,25 @@ function pickShots(shots, max = MAX_IMAGES) {
 }
 
 async function askModel({ transcriptText, shots }) {
-  const content = [{ type: 'text', text: `Расшифровка конференции:\n\n${transcriptText}` }];
+  const content = [{ type: 'text', text: `Расшифровка конференции (временные отметки нужны для сопоставления со скриншотами):\\n\\n${transcriptText}` }];
   shots.forEach((shot, i) => {
-    content.push({ type: 'text', text: `Скриншот ${i + 1}, ${clock(shot.time)}, экран показывает ${shot.name}:` });
-    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: shot.data.replace(/^data:image\/jpeg;base64,/, '') } });
+    content.push({ type: 'text', text: `Скриншот ${i + 1}, ${clock(shot.time)}, демонстрацию показывает ${shot.name}. Свяжи изображение с относящимися к нему репликами:` });
+    content.push({ type: 'image_url', image_url: { url: shot.data, detail: 'low' } });
   });
   content.push({ type: 'text', text: 'Составь краткое содержание по этим материалам.' });
 
-  const response = await fetch(`${API_URL}/v1/messages`, {
+  const response = await fetch(`${API_URL}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: MODEL, max_tokens: 4096, system: SYSTEM, messages: [{ role: 'user', content }] }),
+    headers: { 'content-type': 'application/json', Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 4096,
+      messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content }],
+    }),
   });
-  if (!response.ok) throw new Error(`ИИ ответил ошибкой ${response.status}: ${(await response.text()).slice(0, 200)}`);
+  if (!response.ok) throw new Error(`DeepSeek ответил ошибкой ${response.status}: ${(await response.text()).slice(0, 300)}`);
   const data = await response.json();
-  return (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+  return data.choices?.[0]?.message?.content?.trim() || '';
 }
 
 // Очень простой разбор разметки ответа: заголовки, списки, абзацы, скриншоты. Весь текст экранируется
@@ -68,15 +72,35 @@ function renderMarkdown(text, shots) {
   return html.join('\n');
 }
 
-// Хронология: реплики по порядку, скриншоты вставлены по времени
+// Хронология: подряд идущие реплики одного участника объединяются.
+// Имя повторяется только после смены говорящего; временные метки реплик скрыты.
 function renderTimeline(transcript, shots) {
   const events = [
     ...transcript.map((line) => ({ time: line.time, line })),
     ...shots.map((shot) => ({ time: shot.time, shot })),
   ].sort((a, b) => a.time - b.time);
-  return events.map(({ line, shot }) => line
-    ? `<p class="line"><span class="t">${esc(clock(line.time))}</span> <b>${esc(line.name)}:</b> ${esc(line.text)}</p>`
-    : `<figure><img src="${shot.data}" alt=""><figcaption>${esc(clock(shot.time))} · экран: ${esc(shot.name)}</figcaption></figure>`).join('\n');
+  const html = [];
+  let current = null;
+  const flush = () => {
+    if (!current) return;
+    html.push(`<p class="line"><b>${esc(current.name)}:</b> ${current.texts.map(esc).join(' ')}</p>`);
+    current = null;
+  };
+  for (const event of events) {
+    if (event.shot) {
+      flush();
+      html.push(`<figure><img src="${event.shot.data}" alt=""><figcaption>Экран: ${esc(event.shot.name)}</figcaption></figure>`);
+      continue;
+    }
+    const line = event.line;
+    if (!current || current.author !== line.author) {
+      flush();
+      current = { author: line.author, name: line.name, texts: [] };
+    }
+    current.texts.push(line.text);
+  }
+  flush();
+  return html.join('\\n');
 }
 
 async function build({ roomId, startedAt, endedAt, transcript, shots, participants }) {
@@ -87,8 +111,8 @@ async function build({ roomId, startedAt, endedAt, transcript, shots, participan
 
   if (!transcript.length && !chosen.length) {
     note = 'В конференции не было распознанной речи и демонстраций экрана, поэтому содержание пустое.';
-  } else if (!process.env.ANTHROPIC_API_KEY) {
-    note = 'Краткое содержание от ИИ не создано: на сервере не задан ключ ANTHROPIC_API_KEY. Ниже полная хронология с расшифровкой и скриншотами.';
+  } else if (!process.env.DEEPSEEK_API_KEY) {
+    note = 'Краткое содержание от ИИ не создано: на сервере не задан ключ DEEPSEEK_API_KEY. Ниже полная хронология с расшифровкой и скриншотами.';
   } else {
     try {
       const text = await askModel({ transcriptText, shots: chosen });
