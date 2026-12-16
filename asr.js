@@ -7,7 +7,9 @@ const { pipeline } = require('stream/promises');
 
 const MODEL_NAME = 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16';
 const MODEL_URL = `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${MODEL_NAME}.tar.bz2`;
-const MODELS_DIR = path.join(__dirname, 'models');
+// На Railway можно подключить Volume и задать MODELS_DIR=/data/models,
+// чтобы не скачивать обе модели после каждого нового деплоя.
+const MODELS_DIR = process.env.MODELS_DIR || path.join(__dirname, 'models');
 const MODEL_DIR = path.join(MODELS_DIR, MODEL_NAME);
 const SAMPLE_RATE = 16000;
 
