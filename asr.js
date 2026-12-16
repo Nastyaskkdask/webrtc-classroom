@@ -167,10 +167,13 @@ function createSpeaker(onPhrase, onPartial) {
     },
     // Микрофон выключили или расшифровку остановили: дочитываем остаток
     flush() {
+      // Закрываем текущую фразу тишиной, сохраняем результат и обязательно
+      // создаём новый поток: старый после endpoint нельзя переиспользовать.
       stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: new Float32Array(SAMPLE_RATE * 0.8) });
       finish(decode());
-      return chain;
+      recognizer.reset(stream);
       stream = recognizer.createStream();
+      return chain;
     },
   };
 }
