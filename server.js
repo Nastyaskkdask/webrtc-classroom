@@ -167,11 +167,12 @@ async function endConference(roomId) {
   const endedAt = Date.now();
   const entry = { endedAt, status: 'pending', html: null };
   closedRooms.set(roomId, entry);
-  rooms.delete(roomId);
 
   const sockets = [...r.users.keys()].map((id) => io.sockets.sockets.get(id)).filter(Boolean);
   // Дочитываем последние фразы до того, как составлять содержание
   await Promise.all(sockets.map((s) => flushSpeech(s)).filter(Boolean)).catch(() => {});
+  // Не удаляем комнату до завершения ASR: последние фразы записываются через rooms.get().
+  rooms.delete(roomId);
   const participants = [...new Set(r.log.map((e) => e.name))];
   io.to(roomId).emit('conference-ended');
   sockets.forEach((s) => { s.data.roomId = undefined; s.leave(roomId); });
@@ -429,12 +430,17 @@ io.on('connection', (socket) => {
     const { roomId } = socket.data;
     const r = rooms.get(roomId);
     if (!r || socket.data.replaced) return;
-    flushSpeech(socket);
+    const pendingSpeech = flushSpeech(socket);
     const entry = r.log.find((e) => e.socketId === socket.id);
     if (entry) entry.left = Date.now();
     r.users.delete(socket.id);
     socket.to(roomId).emit('user-left', socket.id);
-    if (r.users.size === 0) rooms.delete(roomId);
+    if (r.users.size === 0) {
+      // Последняя фраза может распознаться асинхронно; не теряем комнату раньше неё.
+      Promise.resolve(pendingSpeech).catch(() => {}).finally(() => {
+        if (r.users.size === 0 && rooms.get(roomId) === r) rooms.delete(roomId);
+      });
+    }
   });
 });
 
