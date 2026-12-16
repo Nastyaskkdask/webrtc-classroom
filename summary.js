@@ -107,7 +107,14 @@ async function build({ roomId, startedAt, endedAt, transcript, shots, participan
   const chosen = pickShots(shots);
   let summaryHtml;
   let note = '';
-  const transcriptText = transcript.map((l) => `[${clock(l.time)}] ${l.name}: ${l.text}`).join('\n').slice(-MAX_TRANSCRIPT_CHARS);
+  const turns = [];
+  for (const line of [...transcript].sort((a, b) => a.time - b.time)) {
+    const last = turns[turns.length - 1];
+    if (last && last.author === line.author) last.texts.push(line.text);
+    else turns.push({ author: line.author, name: line.name, texts: [line.text] });
+  }
+  // Для модели тоже одна подпись на непрерывный ход речи; секунды не засоряют текст.
+  const transcriptText = turns.map((turn) => `${turn.name}: ${turn.texts.join(' ')}`).join('\\n').slice(-MAX_TRANSCRIPT_CHARS);
 
   if (!transcript.length && !chosen.length) {
     note = 'В конференции не было распознанной речи и демонстраций экрана, поэтому содержание пустое.';
