@@ -32,6 +32,7 @@ async function askModel({ transcriptText, shots }) {
   content.push({ type: 'text', text: 'Составь краткое содержание по этим материалам.' });
 
   const response = await fetch(`${API_URL}/chat/completions`, {
+    signal: AbortSignal.timeout(90000), // не оставляем конференцию в состоянии pending бесконечно
     method: 'POST',
     headers: { 'content-type': 'application/json', Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
     body: JSON.stringify({
