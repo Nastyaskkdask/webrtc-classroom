@@ -244,10 +244,10 @@
         #createBtn { background: var(--btn); color: var(--text); }
         .avatar-picker { flex: 1 1 330px; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 22px 18px; border-radius: 20px; background: var(--input); border: 1px solid var(--border); min-width: 0; }
         .avatar-picker h3 { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-        .avatar-preview { width: 96px; height: 96px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 46px; font-weight: 700; color: white; background-size: cover; background-position: center; box-shadow: 0 8px 24px var(--shadow), 0 0 0 4px var(--border); transition: background 0.25s; flex-shrink: 0; }
+        .avatar-preview { width: 96px; height: 96px; min-width: 96px; min-height: 96px; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; clip-path: circle(50%); overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 46px; font-weight: 700; color: white; background-size: cover; background-position: center; box-shadow: 0 8px 24px var(--shadow), 0 0 0 4px var(--border); transition: background 0.25s; flex-shrink: 0; }
         .avatar-preview.photo { font-size: 0; }
         .avatar-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; width: 100%; max-width: 290px; }
-        .avatar-option { aspect-ratio: 1; border-radius: 50%; border: 3px solid transparent; font-size: 24px; font-weight: 700; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; transition: transform 0.15s, border-color 0.15s; background-size: cover; background-position: center; }
+        .avatar-option { appearance: none; -webkit-appearance: none; width: 100%; min-width: 0; min-height: 0; height: auto; aspect-ratio: 1 / 1; box-sizing: border-box; border-radius: 50%; clip-path: circle(50%); overflow: hidden; border: 3px solid transparent; font-size: 24px; font-weight: 700; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; transition: transform 0.15s, border-color 0.15s; background-size: cover; background-position: center; }
         .avatar-option.photo { font-size: 0; }
         .avatar-option:hover { transform: scale(1.1); }
         .avatar-option.selected { border-color: var(--text); box-shadow: 0 0 0 3px var(--accent); }
