@@ -83,24 +83,27 @@ function renderTimeline(transcript, shots) {
   let current = null;
   const flush = () => {
     if (!current) return;
-    html.push(`<p class="line"><b>${esc(current.name)}:</b> ${current.texts.map(esc).join(' ')}</p>`);
+    html.push(`<div class="line"><b>${esc(current.name)}:</b> ${current.parts.join(' ')}</div>`);
     current = null;
   };
   for (const event of events) {
-    if (event.shot) {
-      flush();
-      html.push(`<figure><img src="${event.shot.data}" alt=""><figcaption>Экран: ${esc(event.shot.name)}</figcaption></figure>`);
+    if (event.line) {
+      const line = event.line;
+      if (!current || current.author !== line.author) {
+        flush();
+        current = { author: line.author, name: line.name, parts: [] };
+      }
+      current.parts.push(esc(line.text));
       continue;
     }
-    const line = event.line;
-    if (!current || current.author !== line.author) {
-      flush();
-      current = { author: line.author, name: line.name, texts: [] };
-    }
-    current.texts.push(line.text);
+    // Кадр не является сменой говорящего: оставляем имя до следующего участника.
+    const shot = event.shot;
+    const figure = `<figure><img src="${shot.data}" alt=""><figcaption>Экран: ${esc(shot.name)}</figcaption></figure>`;
+    if (current) current.parts.push(figure);
+    else html.push(figure);
   }
   flush();
-  return html.join('\n');
+  return html.join('\\n');
 }
 
 async function build({ roomId, startedAt, endedAt, transcript, shots, participants }) {
