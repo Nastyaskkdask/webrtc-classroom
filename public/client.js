@@ -45,7 +45,6 @@ let roomId = '';
 let myName = '';
 let joined = false;          // пользователь прошёл экран входа
 let starting = false;        // защита от двойного клика по кнопкам входа
-let micBeforeShare = false;  // был ли включён микрофон до демонстрации
 let audioContext;
 let iceConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 let recording = null;        // идущая запись конференции
@@ -1115,7 +1114,6 @@ function stopScreenShare() {
     setSharing(MY_ID, false);
     socket.emit('screen-state', false);
     stopShots();
-    if (micBeforeShare) setMic(true);
 }
 
 screenBtn.onclick = async () => {
@@ -1134,8 +1132,6 @@ screenBtn.onclick = async () => {
         track.contentHint = 'detail'; // приоритет чёткости текста
         track.onended = stopScreenShare;
 
-        micBeforeShare = localStream.getAudioTracks()[0].enabled;
-        setMic(false);
         screenBtn.className = 'btn-icon btn-danger';
         sendScreenTrack();
         setSharing(MY_ID, true);
