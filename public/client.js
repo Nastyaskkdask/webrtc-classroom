@@ -346,8 +346,20 @@ const peerConfig = () => ({ ...iceConfig, bundlePolicy: 'max-bundle', ...(relayO
 // Предложение (offer) всегда делает только вошедший, поэтому встречных offer не бывает.
 // В каждом соединении с самого начала есть и аудио-, и видеоканал: демонстрация
 // включается и выключается через replaceTrack, без пересоздания соединения.
+// Ошибка в настройках TURN не должна оставлять всех без связи: пробуем без него
+function newConnection() {
+    try {
+        return new RTCPeerConnection(peerConfig());
+    } catch (error) {
+        console.error('Неверные настройки TURN:', error);
+        showToast('Ошибка в настройках TURN. Соединяюсь без него');
+        iceConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+        return new RTCPeerConnection(peerConfig());
+    }
+}
+
 function createPeer(id, isOfferer) {
-    const pc = new RTCPeerConnection(peerConfig());
+    const pc = newConnection();
     const peer = { pc, isOfferer, queue: Promise.resolve(), candidates: [], restartTimer: null };
     peers.set(id, peer);
 

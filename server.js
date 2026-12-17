@@ -94,15 +94,30 @@ function openRelayServers() {
   }];
 }
 
+// Свой TURN из переменных. Убираем кавычки и пробелы, случайно попавшие при вставке;
+// с неполными настройками сервер не выдаём: иначе браузер не создаст ни одного соединения
+function ownTurnServer() {
+  const clean = (value) => String(value || '').trim().replace(/^["']+|["']+$/g, '').trim();
+  const { TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL } = process.env;
+  if (!TURN_URLS) return null;
+  const urls = TURN_URLS.split(',').map(clean)
+    .map((url) => (url && !/^(turns?|stun):/i.test(url) ? `turn:${url}` : url))
+    .filter((url) => /^(turns?|stun):[a-z0-9.-]+(:\d{1,5})?(\?transport=(udp|tcp))?$/i.test(url));
+  const username = clean(TURN_USERNAME);
+  const credential = clean(TURN_CREDENTIAL);
+  if (!urls.length || !username || !credential) {
+    console.error('TURN: переменные TURN_URLS, TURN_USERNAME или TURN_CREDENTIAL заполнены неверно, свой сервер отключён');
+    return null;
+  }
+  return { urls, username, credential };
+}
+
 async function iceServers() {
   const managed = (await meteredIceServers()) || (await cloudflareIceServers());
   if (managed) return [STUN, ...withoutBlockedPorts(managed), ...openRelayServers()];
-  const { TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL } = process.env;
-  if (TURN_URLS) {
-    const urls = TURN_URLS.split(',').map((url) => url.trim()).filter(Boolean);
-    // Свой сервер основной, Open Relay остаётся запасным: у него есть порты 80 и 443
-    return [STUN, { urls, username: TURN_USERNAME, credential: TURN_CREDENTIAL }, ...openRelayServers()];
-  }
+  const own = ownTurnServer();
+  // Свой сервер основной, Open Relay остаётся запасным: у него есть порты 80 и 443
+  if (own) return [STUN, own, ...openRelayServers()];
   return [STUN, ...openRelayServers()];
 }
 
