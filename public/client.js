@@ -540,6 +540,43 @@ socket.on('user-state', ({ id, isMuted, isSharing, isRecording, micDenied: denie
     }
 });
 
+// --- КАКИМ ПУТЁМ ИДЁТ СВЯЗЬ ---
+// На плитке участника: «напрямую» или «через TURN» (и чей сервер, если браузер это сообщает)
+function turnName(url = '') {
+    if (url.includes('expressturn')) return ' · ExpressTURN';
+    if (url.includes('openrelay')) return ' · Open Relay';
+    return '';
+}
+
+async function connectionPath(pc) {
+    const stats = await pc.getStats();
+    let pairId;
+    stats.forEach((s) => { if (s.type === 'transport' && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId; });
+    let pair = stats.get(pairId);
+    // Firefox не сообщает выбранную пару через transport
+    if (!pair) stats.forEach((s) => { if (s.type === 'candidate-pair' && (s.selected || (s.nominated && s.state === 'succeeded'))) pair = s; });
+    if (!pair) return '';
+    const local = stats.get(pair.localCandidateId);
+    const remote = stats.get(pair.remoteCandidateId);
+    if (local?.candidateType === 'relay') return 'через TURN' + turnName(local.url);
+    // Посредника использует собеседник: чей это сервер, отсюда не видно
+    if (remote?.candidateType === 'relay') return 'через TURN';
+    return 'напрямую';
+}
+
+function showPaths() {
+    peers.forEach(async ({ pc }, id) => {
+        const user = users.get(id);
+        if (!user?.pathMark) return;
+        try {
+            const text = pc.connectionState === 'connected' ? await connectionPath(pc) : '';
+            user.pathMark.textContent = text;
+            user.pathMark.title = text;
+        } catch (e) { /* соединение уже закрыто */ }
+    });
+}
+setInterval(showPaths, 2000);
+
 // --- ПЛИТКИ УЧАСТНИКОВ ---
 function el(tag, className, parent) {
     const node = document.createElement(tag);
@@ -588,6 +625,7 @@ function addUser(id, info) {
     hostMark.textContent = '👑';
     hostMark.title = 'Ведущий';
     hostMark.style.display = info.isHost ? '' : 'none';
+    const pathMark = isMe ? null : el('span', 'path-mark', infoBar);
 
     // Кнопки ведущего: видны только ему и только когда нажмёшь на плитку участника
     if (!isMe) {
@@ -606,7 +644,7 @@ function addUser(id, info) {
         };
     }
 
-    const user = { ...info, avatarIndex: info.avatar || 0, watching: isMe, cell, video, avatar, watchBtn, micIcon, hostMark };
+    const user = { ...info, avatarIndex: info.avatar || 0, watching: isMe, cell, video, avatar, watchBtn, micIcon, hostMark, pathMark };
     users.set(id, user);
 
     watchBtn.onclick = (e) => {
